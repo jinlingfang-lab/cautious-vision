@@ -26,6 +26,7 @@ def parse_args() -> argparse.Namespace:
         description="Train and evaluate a CNN on CIFAR-10."
     )
     parser.add_argument("--mode", choices=["train", "evaluate"], default="train")
+    parser.add_argument("--dataset", choices=["cifar10", "gtsrb"], default="cifar10")
     parser.add_argument("--data-dir", type=str, default="data")
     parser.add_argument("--output-dir", type=str, default="outputs")
     parser.add_argument("--batch-size", type=int, default=128)
@@ -40,6 +41,7 @@ def parse_args() -> argparse.Namespace:
 
 def build_config(args: argparse.Namespace) -> Config:
     return Config(
+        dataset=args.dataset,
         data_dir=args.data_dir,
         num_workers=args.num_workers,
         batch_size=args.batch_size,
@@ -51,9 +53,18 @@ def build_config(args: argparse.Namespace) -> Config:
     )
 
 
+def get_loaders(config: Config):
+    """Pick the dataset loader. Both return (train, val, test, class names)."""
+    if config.dataset == "gtsrb":
+        from src.gtsrb import get_dataloaders as get_gtsrb_dataloaders
+
+        return get_gtsrb_dataloaders(config)
+    return get_dataloaders(config)
+
+
 def run_train(args: argparse.Namespace, device: torch.device) -> None:
     config = build_config(args)
-    train_loader, val_loader, _, classes = get_dataloaders(config)
+    train_loader, val_loader, _, classes = get_loaders(config)
     config.num_classes = len(classes)
 
     model = build_model(num_classes=config.num_classes).to(device)
@@ -74,7 +85,7 @@ def run_train(args: argparse.Namespace, device: torch.device) -> None:
 
 def run_evaluate(args: argparse.Namespace, device: torch.device) -> None:
     config = build_config(args)
-    _, _, test_loader, classes = get_dataloaders(config)
+    _, _, test_loader, classes = get_loaders(config)
     config.num_classes = len(classes)
 
     checkpoint = load_checkpoint(args.checkpoint, device)

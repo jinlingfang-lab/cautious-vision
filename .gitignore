@@ -9,7 +9,7 @@ venv/
 
 # Data and training artifacts (never commit these)
 data/
-outputs/
+outputs*/
 *.log
 
 # Editor / OS noise

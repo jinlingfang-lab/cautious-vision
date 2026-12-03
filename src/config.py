@@ -12,6 +12,7 @@ class Config:
     """All hyperparameters in one place so a run is easy to read and reproduce."""
 
     # Data
+    dataset: str = "cifar10"
     data_dir: str = "data"
     num_workers: int = 0
 

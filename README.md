@@ -95,6 +95,58 @@ blur, or a body shape that reads as the other species. The model never confuses
 an animal with a vehicle — its errors stay inside visually similar families,
 which is the expected failure mode at this model size.
 
+## Real-world check: German traffic signs (GTSRB)
+
+CIFAR-10 is a toy dataset. The same network, the same training code and the
+same hyperparameters were then pointed at GTSRB: 43 classes of real German road
+signs, 26,640 training and 12,630 test images, already cropped to the sign.
+Only the loader changed. Images are resized to 32x32, and augmentation switched
+to rotation, small translation and colour jitter -- flipping a sign can turn a
+legal meaning into a different one.
+
+| | CIFAR-10 | GTSRB |
+| --- | --- | --- |
+| Classes | 10 | 43 |
+| Test accuracy | 86.1% | **98.3%** |
+| Trainable parameters | 551,466 | 555,723 |
+
+For context, the original 2011 benchmark put human performance at 98.84% and
+the best CNN at 99.46% on this test set
+([benchmark repository](https://github.com/houbensebastian/GermanTrafficSignBenchmarks)).
+So 98.3% is roughly human level for GTSRB. That means the task is easy, not
+that the model can drive: every image is already cropped to a single sign.
+
+### What 98% does not mean
+
+The validation split reached 100% by epoch 10 with a loss of 1e-4, which is a
+warning rather than a result. GTSRB frames come from short video sequences of
+the same physical sign, and the split used here is a random 90/10 over images
+rather than over signs, so near-identical frames land on both sides. The number
+that means anything is the test split, which contains different signs: 98.26%.
+
+### Where it still fails
+
+| Imbalance | |
+| --- | --- |
+| Per-class training images | 150 to 1,500 |
+| Correlation, class size vs per-class accuracy | 0.21 |
+
+Class size explains only a little of the error. The weakest class is 21 at
+66.7% -- 30 of its 90 test images are wrong -- and those misses go to class 11
+(15), class 31 (9), class 1 (5) and class 19 (1). The examples below are
+underexposed, blurred, or only a few pixels wide: at 32x32 the pictogram inside
+a triangular sign is barely resolvable, which is the same high-frequency
+failure the robustness table shows above.
+
+![GTSRB failures](assets/gtsrb_failures_class21.png)
+
+Reproduce:
+
+```powershell
+python main.py --mode train --dataset gtsrb --data-dir D:/ai-data/gtsrb --epochs 15 --output-dir outputs-gtsrb
+python main.py --mode evaluate --dataset gtsrb --data-dir D:/ai-data/gtsrb --checkpoint outputs-gtsrb/best.pt --output-dir outputs-gtsrb
+```
+
 ## Project structure
 
 ```
@@ -104,6 +156,7 @@ cifar10-pytorch/
 ├── src/
 │   ├── config.py      # hyperparameters, seed, device selection
 │   ├── data.py        # CIFAR-10 loading + augmentation
+│   ├── gtsrb.py       # GTSRB loading + augmentation (resized to 32x32)
 │   ├── model.py       # CNN architecture
 │   ├── engine.py      # train/validation loops, checkpointing
 │   └── visualize.py   # curves, confusion matrix, sample predictions
