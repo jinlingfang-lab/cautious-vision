@@ -41,6 +41,9 @@ selective:
 predict:
 	$(PYTHON) predict.py $(IMAGE) --dataset cifar10
 
+active:
+	$(PYTHON) active_learning.py --dataset cifar10 --data-dir $(DATA_DIR)
+
 gtsrb:
 	$(PYTHON) main.py --mode train --dataset gtsrb --data-dir $(DATA_DIR) --epochs 15 --output-dir outputs-gtsrb
 

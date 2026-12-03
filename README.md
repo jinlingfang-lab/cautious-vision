@@ -274,6 +274,51 @@ top predictions:
 decision   DECLINE (confidence 0.3989 < 0.5331) -- best guess was cat
 ```
 
+## Does active learning actually save labels?
+
+Labelling is the expensive part of a vision project, so the obvious idea is to
+let the model choose what to label next: score the unlabelled pool by predictive
+entropy, label the most uncertain images, repeat. `active_learning.py` measures
+that against random selection with identical budgets.
+
+Protocol: start from 2,000 random labelled images, add 1,000 per round for five
+rounds, 8 epochs per round, retraining from the previous weights (warm start —
+cheaper than from-scratch, applied to both arms). Test accuracy after each round:
+
+| Labelled | CIFAR-10 random | CIFAR-10 entropy | GTSRB random | GTSRB entropy |
+| --- | --- | --- | --- | --- |
+| 2,000 | 42.6% | **46.1%** | **71.4%** | 50.3% |
+| 3,000 | 53.6% | **55.8%** | **91.2%** | 87.9% |
+| 4,000 | **64.1%** | 58.6% | **94.4%** | 91.9% |
+| 5,000 | **66.3%** | 60.2% | 96.1% | **96.6%** |
+| 6,000 | 66.8% | **70.1%** | **96.9%** | 95.8% |
+| 7,000 | **72.7%** | 68.1% | **96.7%** | 94.3% |
+
+![Active learning](assets/active_learning_cifar10.png)
+
+**The honest result: entropy sampling does not beat random selection here.** On
+CIFAR-10 it wins early and loses later; on GTSRB it loses badly at every budget
+except one. Anyone who puts only the winning round in a slide can sell active
+learning, but this harness says the claim does not hold in this setup.
+
+Why it probably fails:
+
+- Uncertainty sampling gravitates to outliers and mislabeled-looking images.
+  With a small model early on, "most uncertain" is closer to "weirdest" than to
+  "most informative", and a 1,000-image batch of weird images distorts the next
+  round.
+- GTSRB is heavily imbalanced (150 to 1,440 images per class). Entropy selection
+  spends the budget on the large, hard classes and starves the small ones, which
+  is exactly what the 2,000-label gap suggests.
+- One seed per arm: no error bars, so even the small differences are not
+  established. Repeating with three seeds is the first thing to fix.
+
+What would plausibly do better (not implemented): margin sampling, class-balanced
+uncertainty selection, core-set selection for batch diversity, and multiple seeds
+to report mean ± standard deviation. The value of this section is that it
+measures the claim instead of assuming it — a label-saving pipeline that saves
+nothing is worse than no pipeline.
+
 ## Project structure
 
 ```
@@ -282,6 +327,7 @@ cautious-vision/
 ├── analyze.py         # CLI entry point (robustness / efficiency / error analysis)
 ├── selective.py       # CLI entry point (confidence threshold, coverage vs accuracy)
 ├── predict.py         # classify one image, accept or decline it
+├── active_learning.py # does uncertainty-based label selection beat random?
 ├── src/
 │   ├── config.py      # hyperparameters, seed, device selection
 │   ├── data.py        # CIFAR-10 loading + augmentation
@@ -379,6 +425,14 @@ the least confident inputs:
 ```powershell
 python selective.py --dataset cifar10 --data-dir D:/ai-data/cifar10 --checkpoint outputs/best.pt
 python selective.py --dataset gtsrb --data-dir D:/ai-data/gtsrb --checkpoint outputs-gtsrb/best.pt --output-dir outputs-gtsrb
+```
+
+Active learning — whether uncertainty-based label selection beats random
+labelling under an identical budget:
+
+```powershell
+python active_learning.py --dataset cifar10 --data-dir D:/ai-data/cifar10
+python active_learning.py --dataset gtsrb --data-dir D:/ai-data/gtsrb --output-dir outputs-gtsrb
 ```
 
 Useful options: `--batch-size`, `--epochs`, `--lr`, `--weight-decay`,
