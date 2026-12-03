@@ -107,33 +107,37 @@ legal meaning into a different one.
 | | CIFAR-10 | GTSRB |
 | --- | --- | --- |
 | Classes | 10 | 43 |
-| Test accuracy | 86.1% | **98.3%** |
+| Test accuracy | 86.1% | **98.4%** |
 | Trainable parameters | 551,466 | 555,723 |
 
 For context, the original 2011 benchmark put human performance at 98.84% and
 the best CNN at 99.46% on this test set
 ([benchmark repository](https://github.com/houbensebastian/GermanTrafficSignBenchmarks)).
-So 98.3% is roughly human level for GTSRB. That means the task is easy, not
+So 98.4% is roughly human level for GTSRB. That means the task is easy, not
 that the model can drive: every image is already cropped to a single sign.
 
-### What 98% does not mean
+### The split has to be by track, not by image
 
-The validation split reached 100% by epoch 10 with a loss of 1e-4, which is a
-warning rather than a result. GTSRB frames come from short video sequences of
-the same physical sign, and the split used here is a random 90/10 over images
-rather than over signs, so near-identical frames land on both sides. The number
-that means anything is the test split, which contains different signs: 98.26%.
+GTSRB frames come from short video sequences of one physical sign — 888 tracks
+of 30 frames each. Splitting randomly over images puts near-identical frames on
+both sides of the split, and validation accuracy jumps to 100% with a loss of
+1e-4. That number measures memorisation of the recording, not recognition.
+
+The split here is therefore drawn over tracks: 800 tracks for training, 88 for
+validation, zero overlap. Validation now peaks at 98.33% instead of 100%, and
+the test number moved only slightly, from 98.26% to 98.35% — which is the
+useful part: the leak was inflating the validation score, not the test score.
 
 ### Where it still fails
 
 | Imbalance | |
 | --- | --- |
-| Per-class training images | 150 to 1,500 |
-| Correlation, class size vs per-class accuracy | 0.21 |
+| Per-class training images | 150 to 1,440 |
+| Correlation, class size vs per-class accuracy | 0.14 |
 
 Class size explains only a little of the error. The weakest class is 21 at
-66.7% -- 30 of its 90 test images are wrong -- and those misses go to class 11
-(15), class 31 (9), class 1 (5) and class 19 (1). The examples below are
+78.9% — 19 of its 90 test images are wrong — and those misses go almost
+entirely to class 11 (17) and class 31 (2). The examples below are
 underexposed, blurred, or only a few pixels wide: at 32x32 the pictogram inside
 a triangular sign is barely resolvable, which is the same high-frequency
 failure the robustness table shows above.

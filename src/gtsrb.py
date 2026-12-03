@@ -13,6 +13,8 @@ Two properties of GTSRB matter here and are handled explicitly:
    rather than only the overall number.
 """
 
+from pathlib import Path
+
 import torch
 from torch.utils.data import DataLoader, Subset
 from torchvision import datasets, transforms
@@ -64,12 +66,27 @@ def get_transforms(train: bool):
     )
 
 
+def _track_keys(dataset) -> list:
+    """Group every frame by (class folder, recording track).
+
+    GTSRB frames come from short video sequences of one physical sign: 888
+    tracks of 30 frames in the torchvision split. Splitting by image would put
+    near-identical frames on both sides of the split and inflate validation
+    accuracy, so the split is drawn over tracks instead.
+    """
+    keys = []
+    for path, _ in dataset._samples:
+        file = Path(path)
+        keys.append((file.parent.name, file.stem.split("_")[0]))
+    return keys
+
+
 def get_dataloaders(config):
     """Return train/validation/test loaders plus the class-name list.
 
-    Same pattern as the CIFAR loader: two dataset instances over the same files
-    and one shared index permutation, so the validation split is scored without
-    the training augmentation.
+    Two dataset instances over the same files (only the training one augments),
+    and the train/validation split is drawn over recording tracks rather than
+    over individual images.
     """
     train_transform = get_transforms(train=True)
     eval_transform = get_transforms(train=False)
@@ -84,11 +101,17 @@ def get_dataloaders(config):
         root=config.data_dir, split="test", download=True, transform=eval_transform
     )
 
+    keys = _track_keys(augment_set)
+    tracks = sorted(set(keys))
     generator = torch.Generator().manual_seed(config.seed)
-    train_size = int(0.9 * len(augment_set))
-    permutation = torch.randperm(len(augment_set), generator=generator).tolist()
-    train_set = Subset(augment_set, permutation[:train_size])
-    val_set = Subset(clean_set, permutation[train_size:])
+    permutation = torch.randperm(len(tracks), generator=generator).tolist()
+    val_count = max(1, int(0.1 * len(tracks)))
+    val_tracks = {tracks[index] for index in permutation[:val_count]}
+
+    train_idx = [index for index, key in enumerate(keys) if key not in val_tracks]
+    val_idx = [index for index, key in enumerate(keys) if key in val_tracks]
+    train_set = Subset(augment_set, train_idx)
+    val_set = Subset(clean_set, val_idx)
 
     loader_kwargs = dict(batch_size=config.batch_size, num_workers=config.num_workers)
     train_loader = DataLoader(train_set, shuffle=True, **loader_kwargs)
