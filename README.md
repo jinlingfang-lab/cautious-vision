@@ -1,11 +1,29 @@
-# CIFAR-10 Image Classification with PyTorch
+# cautious-vision
 
-A complete, end-to-end PyTorch project that trains a small convolutional
-neural network to classify CIFAR-10 images into 10 categories. It is designed
-as a reusable template covering data loading, augmentation, training,
-validation, evaluation, and visualization with a clean project layout.
+A small PyTorch image classifier that knows when it should not answer.
 
-## Results
+Most vision demos report one accuracy number and stop. This one starts there and
+then asks the questions that decide whether a model is usable: how fast does
+accuracy fall when the camera is bad? does it refuse to guess when it is unsure?
+are its probabilities honest? what is it wrong about, and how often?
+
+Four things are built on top of a 0.55M-parameter CNN:
+
+- **Robustness** — accuracy under noise, blur, low light, low contrast and
+  downsampling, the conditions a real camera actually produces.
+- **Selective prediction** — a confidence threshold fitted on validation data,
+  so the model can decline instead of guessing. One fixed threshold, no
+  re-tuning per condition.
+- **Calibration** — a temperature fitted on validation data, because "confident"
+  and "correct" are different claims.
+- **A transfer check** — the same model and training code on GTSRB, 43 classes of
+  real German road signs, to see whether any of this survives contact with
+  real-world images.
+
+Planned next: an active-learning annotation helper, and a pre-check that rejects
+photographs too poor for any classifier to read.
+
+## CIFAR-10 baseline
 
 After 20 epochs (~5 minutes on an NVIDIA RTX 4060 Laptop GPU):
 
@@ -259,7 +277,7 @@ decision   DECLINE (confidence 0.3989 < 0.5331) -- best guess was cat
 ## Project structure
 
 ```
-cifar10-pytorch/
+cautious-vision/
 ├── main.py            # CLI entry point (train / evaluate)
 ├── analyze.py         # CLI entry point (robustness / efficiency / error analysis)
 ├── selective.py       # CLI entry point (confidence threshold, coverage vs accuracy)
