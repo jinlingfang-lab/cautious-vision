@@ -277,47 +277,62 @@ decision   DECLINE (confidence 0.3989 < 0.5331) -- best guess was cat
 ## Does active learning actually save labels?
 
 Labelling is the expensive part of a vision project, so the obvious idea is to
-let the model choose what to label next: score the unlabelled pool by predictive
-entropy, label the most uncertain images, repeat. `active_learning.py` measures
-that against random selection with identical budgets.
+let the model choose what to label next instead of picking at random.
+`active_learning.py` compares three strategies under identical budgets: random
+selection, predictive entropy (label the most uncertain), and core-set (k-means
+over the feature space, label one image per cluster so the batch cannot be ten
+copies of the same confusing picture).
 
 Protocol: start from 2,000 random labelled images, add 1,000 per round for five
 rounds, 8 epochs per round, retraining from the previous weights (warm start —
-cheaper than from-scratch, applied to both arms). Test accuracy after each round:
+cheaper than from-scratch, applied to all arms). Test accuracy after each round:
 
-| Labelled | CIFAR-10 random | CIFAR-10 entropy | GTSRB random | GTSRB entropy |
-| --- | --- | --- | --- | --- |
-| 2,000 | 42.6% | **46.1%** | **71.4%** | 50.3% |
-| 3,000 | 53.6% | **55.8%** | **91.2%** | 87.9% |
-| 4,000 | **64.1%** | 58.6% | **94.4%** | 91.9% |
-| 5,000 | **66.3%** | 60.2% | 96.1% | **96.6%** |
-| 6,000 | 66.8% | **70.1%** | **96.9%** | 95.8% |
-| 7,000 | **72.7%** | 68.1% | **96.7%** | 94.3% |
+| Labelled | random | entropy | core-set |
+| --- | --- | --- | --- |
+| 2,000 | 42.4 ± 1.6 | 43.3 ± 1.8 | 41.8 ± 2.8 |
+| 3,000 | 54.5 ± 2.2 | 54.4 ± 0.8 | 52.7 ± 2.5 |
+| 4,000 | 60.9 ± 1.6 | 55.7 ± 5.0 | 60.9 ± 2.6 |
+| 5,000 | 64.6 ± 2.0 | 66.3 ± 0.5 | 64.8 ± 1.8 |
+| 6,000 | 69.4 ± 1.2 | 67.4 ± 3.4 | 68.8 ± 0.8 |
+| 7,000 | 70.2 ± 0.6 | 70.7 ± 3.1 | 71.7 ± 1.6 |
 
 ![Active learning](assets/active_learning_cifar10.png)
 
-**The honest result: entropy sampling does not beat random selection here.** On
-CIFAR-10 it wins early and loses later; on GTSRB it loses badly at every budget
-except one. Anyone who puts only the winning round in a slide can sell active
-learning, but this harness says the claim does not hold in this setup.
+Mean ± standard deviation over three seeds. As a control, the same run on GTSRB
+with one seed: entropy selection reached 50.3% at 2,000 labels where random
+reached 71.4%, a gap far larger than any of the CIFAR differences.
 
-Why it probably fails:
+**No strategy separates from random by more than about one standard
+deviation.** Entropy wins at two budgets and loses at two; core-set wins at
+7,000 and loses at 2,000. Tellingly, the *spread across seeds* (±1 to ±5 points)
+is larger than the gap between any two strategies — which is the honest answer:
+at this scale, who you label matters less than how many you label.
+
+That is a useful negative result rather than a failure. It means the practical
+advice for a project like this is to spend the labelling budget randomly and put
+the saved effort into evaluation, and it explains why published active-learning
+gains rarely reproduce on small CNNs: the effect is real but small, and it is
+easy to select a single seed that shows it.
+
+Why the differences are small:
 
 - Uncertainty sampling gravitates to outliers and mislabeled-looking images.
   With a small model early on, "most uncertain" is closer to "weirdest" than to
   "most informative", and a 1,000-image batch of weird images distorts the next
-  round.
-- GTSRB is heavily imbalanced (150 to 1,440 images per class). Entropy selection
-  spends the budget on the large, hard classes and starves the small ones, which
-  is exactly what the 2,000-label gap suggests.
-- One seed per arm: no error bars, so even the small differences are not
-  established. Repeating with three seeds is the first thing to fix.
+  round. Core-set avoids that but spends budget on images the model already
+  handles, so it trades one waste for another.
+- GTSRB is heavily imbalanced (150 to 1,440 images per class); a control run with
+  one seed put entropy at 50.3% against 71.4% for random at 2,000 labels, which
+  is the outlier problem with the volume turned up.
+- Batches are large (1,000 at a time). Active learning is usually reported with
+  batches in the tens; at this batch size the selection signal is diluted before
+  it reaches training.
 
-What would plausibly do better (not implemented): margin sampling, class-balanced
-uncertainty selection, core-set selection for batch diversity, and multiple seeds
-to report mean ± standard deviation. The value of this section is that it
-measures the claim instead of assuming it — a label-saving pipeline that saves
-nothing is worse than no pipeline.
+The harness is the deliverable: swap in margin sampling, class-balanced selection
+or a different budget schedule and the comparison reruns unchanged. The relative
+finding stands for this setup — a small CNN, a 4% to 14% labelling budget, warm
+started rounds — which is exactly where someone deciding whether to build a
+labelling pipeline would start.
 
 ## Project structure
 

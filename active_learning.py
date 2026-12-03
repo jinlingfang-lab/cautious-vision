@@ -105,6 +105,56 @@ def entropy_of(model, pool, indices, transform, device, batch_size=512):
     return torch.cat(entropies)
 
 
+def penultimate_features(model, pool, indices, transform, device, batch_size=512):
+    """The 128-d vector just before the classification layer, per image."""
+    captured = {}
+
+    def hook(_module, inputs, _output):
+        captured["x"] = inputs[0].detach()
+
+    handle = model.classifier[-1].register_forward_hook(hook)
+    dataset = Labelled(pool, indices, transform)
+    loader = DataLoader(dataset, batch_size=batch_size, num_workers=0)
+    features = []
+    model.eval()
+    with torch.no_grad():
+        for images, _ in loader:
+            model(images.to(device))
+            features.append(captured["x"].cpu())
+    handle.remove()
+    return torch.cat(features)
+
+
+def coreset_batch(model, pool, indices, transform, device, k, iterations=10):
+    """k-means over feature space, take the point nearest each centroid.
+
+    This buys coverage rather than difficulty: the batch cannot be ten copies of
+    the same confusing image.
+    """
+    features = penultimate_features(model, pool, indices, transform, device)
+    features = F.normalize(features, dim=1).to(device)
+    k = min(k, len(features))
+    generator = torch.Generator(device="cpu").manual_seed(0)
+    seed_positions = torch.randperm(len(features), generator=generator)[:k]
+    centers = features[seed_positions].clone()
+    for _ in range(iterations):
+        distance = torch.cdist(features, centers)
+        assignment = distance.argmin(dim=1)
+        sums = torch.zeros_like(centers)
+        counts = torch.zeros(k, device=features.device)
+        sums.index_add_(0, assignment, features)
+        counts.index_add_(0, assignment, torch.ones_like(assignment, dtype=features.dtype))
+        centers = sums / counts.clamp(min=1).unsqueeze(1)
+    distance = torch.cdist(features, centers)
+    nearest = torch.unique(distance.argmin(dim=0)).tolist()
+    if len(nearest) < k:
+        chosen = set(nearest)
+        filler = [i for i in range(len(features)) if i not in chosen]
+        perm = torch.randperm(len(filler), generator=generator).tolist()
+        nearest = nearest + [filler[i] for i in perm[: k - len(nearest)]]
+    return [indices[i] for i in nearest]
+
+
 def train_round(model, pool, labelled, transform, device, epochs, batch_size, lr):
     dataset = Labelled(pool, labelled, transform)
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=True, num_workers=0)
@@ -132,9 +182,10 @@ def evaluate(model, loader, device) -> float:
 
 
 def run_arm(
-    strategy, pool, test_loader, num_classes, transforms, device, args
+    strategy, pool, test_loader, num_classes, transforms, device, args, seed: int
 ):
-    generator = torch.Generator().manual_seed(args.seed)
+    torch.manual_seed(seed)
+    generator = torch.Generator().manual_seed(seed)
     order = torch.randperm(len(pool), generator=generator).tolist()
     labelled = order[: args.seed_size]
     unlabelled = order[args.seed_size :]
@@ -149,6 +200,15 @@ def run_arm(
                 scores = entropy_of(model, pool, unlabelled, transforms(train=False), device)
                 take = torch.topk(scores, k=args.add_per_round).indices.tolist()
                 picked = [unlabelled[i] for i in take]
+            elif strategy == "coreset":
+                picked = coreset_batch(
+                    model,
+                    pool,
+                    unlabelled,
+                    transforms(train=False),
+                    device,
+                    args.add_per_round,
+                )
             else:
                 perm = torch.randperm(len(unlabelled), generator=generator).tolist()
                 picked = [unlabelled[i] for i in perm[: args.add_per_round]]
@@ -187,6 +247,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--seeds", type=int, default=1)
+    parser.add_argument("--strategies", type=str, default="random,entropy")
     parser.add_argument("--device", type=str, default="auto")
     return parser.parse_args()
 
@@ -196,14 +258,38 @@ def main() -> None:
     device = get_device(args.device)
     pool, test_set, classes, transforms, _, _ = build_pool(args.dataset, args.data_dir)
     test_loader = DataLoader(test_set, batch_size=256, num_workers=0)
-    print(f"device {device}  dataset {args.dataset}  pool {len(pool)}  test {len(test_set)}")
+    print(
+        f"device {device}  dataset {args.dataset}  pool {len(pool)}  "
+        f"test {len(test_set)}  seeds {args.seeds}"
+    )
 
-    results = {}
-    for strategy in ("random", "entropy"):
-        print(f"== {strategy} ==")
-        results[strategy] = run_arm(
-            strategy, pool, test_loader, len(classes), transforms, device, args
-        )
+    runs = {}
+    for strategy in [s.strip() for s in args.strategies.split(",") if s.strip()]:
+        runs[strategy] = []
+        for seed in range(args.seeds):
+            print(f"== {strategy}  seed {seed} ==")
+            runs[strategy].append(
+                run_arm(
+                    strategy, pool, test_loader, len(classes), transforms, device, args, seed
+                )
+            )
+
+    summary = {}
+    for strategy, histories in runs.items():
+        points = []
+        for index in range(len(histories[0])):
+            accuracies = [history[index]["test_accuracy"] for history in histories]
+            mean = sum(accuracies) / len(accuracies)
+            spread = (sum((a - mean) ** 2 for a in accuracies) / len(accuracies)) ** 0.5
+            points.append(
+                {"labels": histories[0][index]["labels"], "mean": mean, "std": spread}
+            )
+        summary[strategy] = points
+        for point in points:
+            print(
+                f"  {strategy:<8} labels {point['labels']:>6}  "
+                f"accuracy {point['mean']:.4f} +/- {point['std']:.4f}"
+            )
 
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -216,30 +302,37 @@ def main() -> None:
                     "rounds": args.rounds,
                     "add_per_round": args.add_per_round,
                     "epochs_per_round": args.epochs_per_round,
+                    "seeds": args.seeds,
                     "warm_start": True,
                 },
-                "results": results,
+                "summary": summary,
+                "runs": runs,
             },
             handle,
             indent=2,
         )
 
     fig, ax = plt.subplots(figsize=(7.5, 4.6))
-    for strategy, colour, label in (
-        ("random", "#a5b4c2", "random selection"),
-        ("entropy", "#2f4858", "uncertainty selection"),
-    ):
-        points = results[strategy]
-        ax.plot(
-            [p["labels"] for p in points],
-            [p["test_accuracy"] * 100 for p in points],
-            marker="o",
+    palette = {"random": "#a5b4c2", "entropy": "#2f4858", "coreset": "#c0714a"}
+    for strategy, points in summary.items():
+        colour = palette.get(strategy, "#666666")
+        xs = [p["labels"] for p in points]
+        means = [p["mean"] * 100 for p in points]
+        spread = [p["std"] * 100 for p in points]
+        ax.plot(xs, means, marker="o", color=colour, label=strategy)
+        ax.fill_between(
+            xs,
+            [m - s for m, s in zip(means, spread)],
+            [m + s for m, s in zip(means, spread)],
             color=colour,
-            label=label,
+            alpha=0.18,
+            linewidth=0,
         )
     ax.set_xlabel("labelled images")
     ax.set_ylabel("test accuracy (%)")
-    ax.set_title(f"Active learning vs random labelling ({args.dataset})")
+    ax.set_title(
+        f"Active learning vs random labelling ({args.dataset}, {args.seeds} seeds)"
+    )
     ax.grid(alpha=0.3)
     ax.legend(fontsize=9)
     fig.tight_layout()
