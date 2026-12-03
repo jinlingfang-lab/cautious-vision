@@ -1,7 +1,7 @@
 """Data loading and augmentation for CIFAR-10."""
 
 import torch
-from torch.utils.data import DataLoader, random_split
+from torch.utils.data import DataLoader, Subset
 from torchvision import datasets, transforms
 
 
@@ -40,28 +40,36 @@ def get_dataloaders(config):
     CIFAR-10 only ships a train split and a test split. We hold out 10% of the
     train split as a validation set to tune hyperparameters honestly, then
     report final numbers on the untouched test set.
+
+    Two dataset instances are built over the same files on purpose: one applies
+    the training augmentation, the other only normalizes. random_split returns
+    index-carrying Subsets of a single dataset, so using one dataset for both
+    would leak random crop/flip into the validation set and make every epoch
+    score a different-looking validation set.
     """
     train_transform = get_transforms(train=True)
     eval_transform = get_transforms(train=False)
 
-    full_train = datasets.CIFAR10(
+    augment_set = datasets.CIFAR10(
         root=config.data_dir, train=True, download=True, transform=train_transform
+    )
+    clean_set = datasets.CIFAR10(
+        root=config.data_dir, train=True, download=True, transform=eval_transform
     )
     test_set = datasets.CIFAR10(
         root=config.data_dir, train=False, download=True, transform=eval_transform
     )
 
     generator = torch.Generator().manual_seed(config.seed)
-    train_size = int(0.9 * len(full_train))
-    val_size = len(full_train) - train_size
-    train_set, val_set = random_split(
-        full_train, [train_size, val_size], generator=generator
-    )
+    train_size = int(0.9 * len(augment_set))
+    permutation = torch.randperm(len(augment_set), generator=generator).tolist()
+    train_set = Subset(augment_set, permutation[:train_size])
+    val_set = Subset(clean_set, permutation[train_size:])
 
     loader_kwargs = dict(batch_size=config.batch_size, num_workers=config.num_workers)
     train_loader = DataLoader(train_set, shuffle=True, **loader_kwargs)
     val_loader = DataLoader(val_set, shuffle=False, **loader_kwargs)
     test_loader = DataLoader(test_set, shuffle=False, **loader_kwargs)
 
-    return train_loader, val_loader, test_loader, full_train.classes
+    return train_loader, val_loader, test_loader, augment_set.classes
 

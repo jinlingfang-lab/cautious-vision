@@ -10,6 +10,7 @@ venv/
 # Data and training artifacts (never commit these)
 data/
 outputs/
+*.log
 
 # Editor / OS noise
 .vscode/

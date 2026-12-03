@@ -11,8 +11,8 @@ After 20 epochs (~5 minutes on an NVIDIA RTX 4060 Laptop GPU):
 
 | Metric | Value |
 | --- | --- |
-| Test accuracy | **86.0%** |
-| Best validation accuracy | 85.9% |
+| Test accuracy | **86.1%** |
+| Best validation accuracy | 86.2% |
 | Trainable parameters | 551,466 |
 
 ### Training curves
@@ -29,7 +29,8 @@ After 20 epochs (~5 minutes on an NVIDIA RTX 4060 Laptop GPU):
 
 The model struggles most with visually similar classes (cat vs. dog vs.
 bird), while well-separated classes such as ship, truck, and automobile reach
-91%+ accuracy.
+90%+ accuracy. Validation and test accuracy land within 0.2 points of each
+other, which is what we expect once both splits are scored the same way.
 
 ## Project structure
 
@@ -100,6 +101,9 @@ Useful options: `--batch-size`, `--epochs`, `--lr`, `--weight-decay`,
   deviation. Training images are randomly cropped and flipped for
   augmentation, and 10% of the official training set is held out for
   validation so hyperparameters are never tuned against the test set.
+  Validation uses a separate dataset instance over the same files and the same
+  index split, so validation images are only normalized — the random crop and
+  flip are never applied to them.
 - **Model**: a VGG-style CNN with three conv blocks
   (Conv -> BatchNorm -> ReLU -> MaxPool) and a small classifier head, totaling
   about 0.55M parameters.
