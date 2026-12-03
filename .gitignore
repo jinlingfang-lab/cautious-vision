@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Virtual environment (kept outside the repo on purpose)
+.venv/
+venv/
+
+# Data and training artifacts (never commit these)
+data/
+outputs/
+
+# Editor / OS noise
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+

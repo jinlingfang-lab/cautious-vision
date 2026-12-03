@@ -1,0 +1,10 @@
+# Core deep learning stack. For a CUDA (GPU) install, use the PyTorch index:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+torch>=2.6
+torchvision>=0.21
+
+# Utilities
+matplotlib>=3.8
+numpy>=1.26
+tqdm>=4.66
+
