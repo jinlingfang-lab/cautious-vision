@@ -11,7 +11,7 @@ PYTHON   ?= python
 DATA_DIR ?= data
 EPOCHS   ?= 20
 
-.PHONY: help install train evaluate analyze gtsrb gtsrb-eval
+.PHONY: help install train evaluate analyze selective gtsrb gtsrb-eval
 
 help:
 	@echo "make install    install pinned dependencies"
@@ -34,6 +34,9 @@ evaluate:
 
 analyze:
 	$(PYTHON) analyze.py --mode all --data-dir $(DATA_DIR)
+
+selective:
+	$(PYTHON) selective.py --dataset cifar10 --data-dir $(DATA_DIR)
 
 gtsrb:
 	$(PYTHON) main.py --mode train --dataset gtsrb --data-dir $(DATA_DIR) --epochs 15 --output-dir outputs-gtsrb

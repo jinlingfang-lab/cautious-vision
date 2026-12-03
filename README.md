@@ -151,12 +151,74 @@ python main.py --mode train --dataset gtsrb --data-dir D:/ai-data/gtsrb --epochs
 python main.py --mode evaluate --dataset gtsrb --data-dir D:/ai-data/gtsrb --checkpoint outputs-gtsrb/best.pt --output-dir outputs-gtsrb
 ```
 
+## Refusing to answer (selective prediction)
+
+A classifier that is wrong 2% of the time is fine on a benchmark and useless in
+a car, because the 2% is never announced. `selective.py` adds a second output:
+confidence. Inputs below a threshold are rejected — "cannot tell, ask a human" —
+instead of being guessed.
+
+The threshold is chosen on the **validation split at 90% coverage** and then
+frozen. Nothing is re-tuned per input condition, which is the point: if the
+mechanism works, coverage should fall on its own when input quality drops.
+
+### CIFAR-10 (threshold 0.5689)
+
+| Condition | Overall acc | Coverage | Accuracy on answered |
+| --- | --- | --- | --- |
+| clean | 86.06% | 90.0% | **90.68%** |
+| gaussian noise, sd = 0.02 | 83.52% | 88.4% | 88.79% |
+| gaussian noise, sd = 0.05 | 64.82% | 78.4% | 73.38% |
+| gaussian noise, sd = 0.10 | 32.78% | 73.1% | 35.43% |
+| gaussian blur | 50.53% | 70.6% | 60.39% |
+| brightness x0.6 | 83.44% | 86.7% | 89.57% |
+| contrast x0.5 | 75.74% | 82.4% | 83.62% |
+| downsample to 16x16 | 41.15% | 66.3% | **49.99%** |
+
+![Selective, CIFAR-10](assets/selective_cifar10.png)
+
+### GTSRB (threshold 0.9998)
+
+| Condition | Overall acc | Coverage | Accuracy on answered |
+| --- | --- | --- | --- |
+| clean | 98.35% | 85.3% | 99.94% |
+| gaussian noise, sd = 0.02 | 91.83% | 66.4% | 99.94% |
+| gaussian noise, sd = 0.05 | 69.61% | 31.0% | 100.00% |
+| gaussian noise, sd = 0.10 | 41.77% | **5.0%** | 100.00% |
+| gaussian blur | 96.30% | 77.2% | 99.96% |
+| brightness x0.6 | 87.91% | 56.2% | 99.75% |
+| contrast x0.5 | 95.72% | 74.4% | 99.97% |
+| downsample to 16x16 | 93.33% | 65.8% | 99.95% |
+
+![Selective, GTSRB](assets/selective_gtsrb.png)
+
+On GTSRB the intended behaviour shows up clearly: as noise grows the model
+answers less and less — down to 5% coverage under strong noise — while accuracy
+on the few answers it does give stays above 99.7%. It stops talking instead of
+starting to guess.
+
+### What this does not fix
+
+On CIFAR-10 the reject option buys a real margin (+4.6 points at 90% coverage on
+clean data, +8.9 on 16x16 inputs), but under heavy corruption the model is still
+confidently wrong: at noise sd = 0.10 it answers 73% of the inputs and only 35%
+of those are right. Max-softmax is a weak uncertainty estimate once the input
+distribution shifts. The standard fixes — temperature scaling, deep ensembles,
+or an explicit out-of-distribution detector — are the obvious next step and are
+not implemented here.
+
+A second honest detail: the GTSRB threshold was set for 90% coverage on the
+validation tracks, but achieves 85.3% on the test signs. Different signs, not
+just different frames, so a small coverage drop is expected; it is reported
+rather than tuned away.
+
 ## Project structure
 
 ```
 cifar10-pytorch/
 ├── main.py            # CLI entry point (train / evaluate)
 ├── analyze.py         # CLI entry point (robustness / efficiency / error analysis)
+├── selective.py       # CLI entry point (confidence threshold, coverage vs accuracy)
 ├── src/
 │   ├── config.py      # hyperparameters, seed, device selection
 │   ├── data.py        # CIFAR-10 loading + augmentation
@@ -246,6 +308,14 @@ python analyze.py --mode all --data-dir data
 python analyze.py --mode robustness --data-dir data
 python analyze.py --mode efficiency
 python analyze.py --mode errors --data-dir data
+```
+
+Selective prediction — how much accuracy the model can buy by refusing to answer
+the least confident inputs:
+
+```powershell
+python selective.py --dataset cifar10 --data-dir D:/ai-data/cifar10 --checkpoint outputs/best.pt
+python selective.py --dataset gtsrb --data-dir D:/ai-data/gtsrb --checkpoint outputs-gtsrb/best.pt --output-dir outputs-gtsrb
 ```
 
 Useful options: `--batch-size`, `--epochs`, `--lr`, `--weight-decay`,

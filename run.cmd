@@ -28,6 +28,10 @@ if /i "%MODE%"=="analyze" (
     python analyze.py --mode all --data-dir "%DATA%"
     goto end
 )
+if /i "%MODE%"=="selective" (
+    python selective.py --dataset cifar10 --data-dir "%DATA%"
+    goto end
+)
 if /i "%MODE%"=="gtsrb" (
     python main.py --mode train --dataset gtsrb --data-dir "%DATA%" --epochs 15 --output-dir outputs-gtsrb
     goto end
@@ -41,6 +45,7 @@ echo Usage:
 echo   run.cmd train      [data_dir] [epochs]
 echo   run.cmd evaluate   [data_dir]
 echo   run.cmd analyze    [data_dir]
+echo   run.cmd selective  [data_dir]
 echo   run.cmd gtsrb      [data_dir]
 echo   run.cmd gtsrb-eval [data_dir]
 echo.
