@@ -1,10 +1,15 @@
-# Core deep learning stack. For a CUDA (GPU) install, use the PyTorch index:
-#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
-torch>=2.6
-torchvision>=0.21
+# Pinned to the versions the reported results were produced with, so the numbers
+# in README.md are reproducible later.
+#
+# A GPU (CUDA) build is installed separately, because the +cu128 wheels live on
+# PyTorch's own index rather than PyPI:
+#   pip install torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cu128
+# Installing from this file alone gives the CPU build, which works but is slower.
+torch==2.11.0
+torchvision==0.26.0
 
 # Utilities
-matplotlib>=3.8
-numpy>=1.26
-tqdm>=4.66
-
+matplotlib==3.11.2
+numpy==2.5.2
+tqdm==4.70.1
+pillow==12.3.0

@@ -162,7 +162,10 @@ cifar10-pytorch/
 │   └── visualize.py   # curves, confusion matrix, sample predictions
 ├── assets/            # figures shown in this README (committed)
 ├── outputs/           # checkpoints + generated figures (gitignored)
-├── requirements.txt
+├── run.cmd            # one-line entry points for Windows
+├── Makefile           # the same targets for anything with make
+├── requirements.txt   # pinned dependencies
+├── LICENSE
 └── .gitignore
 ```
 
@@ -193,6 +196,29 @@ Then install the remaining dependencies:
 
 ```powershell
 pip install -r requirements.txt
+```
+
+`requirements.txt` is pinned to the versions the reported results were produced
+with (torch 2.11.0, torchvision 0.26.0, and so on), so the numbers in this
+README stay reproducible. Installing from that file alone gives the CPU build;
+use the CUDA command above if you want the GPU.
+
+## Quick start
+
+Every step is also a one-line entry point:
+
+```powershell
+run.cmd train D:/ai-data/cifar10 20   # Windows, nothing to install
+run.cmd evaluate D:/ai-data/cifar10
+run.cmd analyze D:/ai-data/cifar10
+run.cmd gtsrb D:/ai-data/gtsrb
+```
+
+The same targets exist in the `Makefile` if you have `make`:
+
+```powershell
+make train DATA_DIR=D:/ai-data/cifar10
+make analyze DATA_DIR=D:/ai-data/cifar10
 ```
 
 ## Usage
@@ -255,3 +281,8 @@ slow in some regions. If that happens, download `cifar-10-python.tar.gz` from a
 faster mirror and extract it under your `--data-dir` so that a
 `cifar-10-batches-py/` folder exists there; torchvision will then skip the
 download.
+
+## License
+
+MIT — see [LICENSE](LICENSE). Data sets keep their own terms: CIFAR-10 is
+distributed for research use, GTSRB under its own benchmark terms.
