@@ -162,33 +162,51 @@ The threshold is chosen on the **validation split at 90% coverage** and then
 frozen. Nothing is re-tuned per input condition, which is the point: if the
 mechanism works, coverage should fall on its own when input quality drops.
 
-### CIFAR-10 (threshold 0.5689)
+### Calibration comes first
+
+Raw softmax is overconfident, so a single temperature is fitted on the
+validation split before any threshold is chosen:
+
+| | CIFAR-10 | GTSRB |
+| --- | --- | --- |
+| Temperature | 1.15 | 2.20 |
+| Validation ECE, before → after | 0.0245 → **0.0094** | 0.0135 → **0.0090** |
+| Validation NLL, before → after | 0.4032 → 0.3983 | 0.1550 → 0.0955 |
+
+Calibration halves the gap between "confidence 0.8" and "right 80% of the time".
+It does **not** make the model better at deciding what to reject: dividing
+logits by a constant is a monotone transform, so the ranking of inputs by
+confidence is unchanged and the risk-coverage curve is identical. Calibration
+changes what the number means, not which inputs get declined. Anyone claiming a
+calibrated softmax fixes selective prediction is measuring the wrong thing.
+
+### CIFAR-10 (threshold 0.5331)
 
 | Condition | Overall acc | Coverage | Accuracy on answered |
 | --- | --- | --- | --- |
-| clean | 86.06% | 90.0% | **90.68%** |
-| gaussian noise, sd = 0.02 | 83.52% | 88.4% | 88.79% |
-| gaussian noise, sd = 0.05 | 64.82% | 78.4% | 73.38% |
-| gaussian noise, sd = 0.10 | 32.78% | 73.1% | 35.43% |
-| gaussian blur | 50.53% | 70.6% | 60.39% |
-| brightness x0.6 | 83.44% | 86.7% | 89.57% |
-| contrast x0.5 | 75.74% | 82.4% | 83.62% |
-| downsample to 16x16 | 41.15% | 66.3% | **49.99%** |
+| clean | 86.06% | 89.9% | **90.75%** |
+| gaussian noise, sd = 0.02 | 83.43% | 87.8% | 89.08% |
+| gaussian noise, sd = 0.05 | 64.31% | 78.2% | 73.07% |
+| gaussian noise, sd = 0.10 | 32.62% | 70.8% | 36.07% |
+| gaussian blur | 50.53% | 69.8% | 60.75% |
+| brightness x0.6 | 83.44% | 86.5% | 89.60% |
+| contrast x0.5 | 75.74% | 81.8% | 83.86% |
+| downsample to 16x16 | 41.15% | 64.6% | **50.65%** |
 
 ![Selective, CIFAR-10](assets/selective_cifar10.png)
 
-### GTSRB (threshold 0.9998)
+### GTSRB (threshold 0.9597)
 
 | Condition | Overall acc | Coverage | Accuracy on answered |
 | --- | --- | --- | --- |
 | clean | 98.35% | 85.3% | 99.94% |
-| gaussian noise, sd = 0.02 | 91.83% | 66.4% | 99.94% |
-| gaussian noise, sd = 0.05 | 69.61% | 31.0% | 100.00% |
-| gaussian noise, sd = 0.10 | 41.77% | **5.0%** | 100.00% |
+| gaussian noise, sd = 0.02 | 91.58% | 64.9% | 99.94% |
+| gaussian noise, sd = 0.05 | 69.21% | 28.5% | 100.00% |
+| gaussian noise, sd = 0.10 | 41.37% | **3.7%** | 100.00% |
 | gaussian blur | 96.30% | 77.2% | 99.96% |
-| brightness x0.6 | 87.91% | 56.2% | 99.75% |
-| contrast x0.5 | 95.72% | 74.4% | 99.97% |
-| downsample to 16x16 | 93.33% | 65.8% | 99.95% |
+| brightness x0.6 | 87.91% | 55.7% | 99.76% |
+| contrast x0.5 | 95.72% | 73.5% | 99.97% |
+| downsample to 16x16 | 93.33% | 65.7% | 99.96% |
 
 ![Selective, GTSRB](assets/selective_gtsrb.png)
 
@@ -199,18 +217,44 @@ starting to guess.
 
 ### What this does not fix
 
-On CIFAR-10 the reject option buys a real margin (+4.6 points at 90% coverage on
-clean data, +8.9 on 16x16 inputs), but under heavy corruption the model is still
-confidently wrong: at noise sd = 0.10 it answers 73% of the inputs and only 35%
-of those are right. Max-softmax is a weak uncertainty estimate once the input
-distribution shifts. The standard fixes — temperature scaling, deep ensembles,
-or an explicit out-of-distribution detector — are the obvious next step and are
-not implemented here.
+On CIFAR-10 the reject option buys a real margin (+4.7 points at 90% coverage on
+clean data, +9.5 on 16x16 inputs), but under heavy corruption the model is still
+confidently wrong: at noise sd = 0.10 it answers 70.8% of the inputs and only
+36.1% of those are right. Calibrated confidence does not rescue this, for the
+reason above — the failures are not low-confidence, they are high-confidence and
+wrong. Fixing that needs a signal the model does not currently have: deep
+ensembles, an explicit out-of-distribution detector, or inputs the model was
+trained to be uncertain about. Not implemented here.
 
 A second honest detail: the GTSRB threshold was set for 90% coverage on the
 validation tracks, but achieves 85.3% on the test signs. Different signs, not
 just different frames, so a small coverage drop is expected; it is reported
 rather than tuned away.
+
+### Try it on one image
+
+```powershell
+python predict.py D:/ai-data/gtsrb/gtsrb/GTSRB/Final_Test/Images/00000.ppm --dataset gtsrb --checkpoint outputs-gtsrb/best.pt
+python predict.py my_photo.jpg --dataset cifar10
+```
+
+`predict.py` reads the temperature and threshold that `selective.py` fitted, so
+the decision matches the tables above. Exit code 0 means accepted, 2 means
+declined. A degradation of the same CIFAR image flips the decision:
+
+```
+image      outputs/cifar_sample.png
+top predictions:
+  cat            0.9385
+  dog            0.0556
+decision   ACCEPT  cat (confidence 0.9385 >= 0.5331)
+
+image      outputs/cifar_sample_degraded.png
+top predictions:
+  cat            0.3989
+  ship           0.2838
+decision   DECLINE (confidence 0.3989 < 0.5331) -- best guess was cat
+```
 
 ## Project structure
 
@@ -219,6 +263,7 @@ cifar10-pytorch/
 ├── main.py            # CLI entry point (train / evaluate)
 ├── analyze.py         # CLI entry point (robustness / efficiency / error analysis)
 ├── selective.py       # CLI entry point (confidence threshold, coverage vs accuracy)
+├── predict.py         # classify one image, accept or decline it
 ├── src/
 │   ├── config.py      # hyperparameters, seed, device selection
 │   ├── data.py        # CIFAR-10 loading + augmentation
