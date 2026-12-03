@@ -32,11 +32,75 @@ bird), while well-separated classes such as ship, truck, and automobile reach
 90%+ accuracy. Validation and test accuracy land within 0.2 points of each
 other, which is what we expect once both splits are scored the same way.
 
+## Beyond accuracy
+
+One accuracy number says nothing about whether a model could run on a robot.
+`analyze.py` answers three questions against the held-out test set; every
+number below is reproducible with it.
+
+### Robustness
+
+Test accuracy when the input is degraded the way a real camera pipeline
+degrades it. Noise, brightness and contrast are applied in [0, 1] pixel space,
+then normalized again; blur and downsampling are linear and applied on the
+normalized tensor.
+
+| Condition | Test accuracy |
+| --- | --- |
+| clean | 86.1% |
+| gaussian noise, sd = 0.02 | 83.4% |
+| gaussian noise, sd = 0.05 | 64.6% |
+| gaussian noise, sd = 0.10 | 32.8% |
+| gaussian blur, kernel 3, sd = 1.0 | 50.5% |
+| brightness x0.6 | 83.4% |
+| contrast x0.5 | 75.7% |
+| downsample to 16x16 | 41.1% |
+
+![Robustness](assets/robustness.png)
+
+The model tolerates mild sensor noise and a darker exposure, but collapses once
+high-frequency detail is destroyed — blur, heavy downsampling, or strong noise.
+That is exactly the failure mode of a camera looking at something far away, in
+rain, or through a compressed video stream, and it is the reason augmentation
+is the first thing to fix in the next project.
+
+### Efficiency
+
+| Metric | Value |
+| --- | --- |
+| Parameters | 551,466 |
+| FP32 weights | 2.1 MB |
+| Latency, batch 1 | 1.34 ms / image |
+| Throughput, batch 128 | 37,702 images / s |
+| Peak GPU memory, batch 128 | 44.7 MB |
+
+Measured on an NVIDIA RTX 4060 Laptop GPU with torch 2.11.0+cu128. The weights
+fit in a couple of megabytes, so deployment size is not the constraint —
+robustness is.
+
+### Where the errors are
+
+| True | Predicted | Count | Share of that class |
+| --- | --- | --- | --- |
+| cat | dog | 134 | 13.4% |
+| dog | cat | 95 | 9.5% |
+| bird | deer | 56 | 5.6% |
+| cat | bird | 52 | 5.2% |
+| horse | dog | 45 | 4.5% |
+
+![Cats predicted as dogs](assets/errors_cat_dog.png)
+
+Most of these are genuinely hard 32x32 crops: a small animal, heavy motion
+blur, or a body shape that reads as the other species. The model never confuses
+an animal with a vehicle — its errors stay inside visually similar families,
+which is the expected failure mode at this model size.
+
 ## Project structure
 
 ```
 cifar10-pytorch/
 ├── main.py            # CLI entry point (train / evaluate)
+├── analyze.py         # CLI entry point (robustness / efficiency / error analysis)
 ├── src/
 │   ├── config.py      # hyperparameters, seed, device selection
 │   ├── data.py        # CIFAR-10 loading + augmentation
@@ -90,6 +154,15 @@ Evaluate the best checkpoint on the held-out test set:
 
 ```powershell
 python main.py --mode evaluate --data-dir data
+```
+
+Robustness, efficiency and error analysis (works on the trained checkpoint):
+
+```powershell
+python analyze.py --mode all --data-dir data
+python analyze.py --mode robustness --data-dir data
+python analyze.py --mode efficiency
+python analyze.py --mode errors --data-dir data
 ```
 
 Useful options: `--batch-size`, `--epochs`, `--lr`, `--weight-decay`,
