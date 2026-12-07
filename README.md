@@ -1,102 +1,67 @@
 # cautious-vision
 
-A small PyTorch image classifier that knows when it should not answer.
+A small PyTorch image classifier built around one question: **can a perception model tell when its own predictions stop being trustworthy?**
 
-Most vision demos report one accuracy number and stop. This one starts there and
-then asks the questions that decide whether a model is usable: how fast does
-accuracy fall when the camera is bad? does it refuse to guess when it is unsure?
-are its probabilities honest? what is it wrong about, and how often?
+Instead of reporting a single clean-test accuracy number, the project builds a three-step reliability pipeline on top of a 0.55M-parameter CNN, evaluated on CIFAR-10 and transferred to real German traffic signs (GTSRB):
 
-Four things are built on top of a 0.55M-parameter CNN:
+1. **Measure failure boundaries** — quantify how accuracy degrades across camera and driving-scene corruptions (noise, blur, low light, low contrast, fog, rain, glare, JPEG compression, low resolution).
+2. **Calibrate confidence** — fit temperature scaling on a clean validation split, then test whether that calibration holds under distribution shift.
+3. **Abstain when uncertain** — freeze a single confidence threshold on validation data and measure how well single models and a 5-member deep ensemble avoid "confident errors" under shift.
 
-- **Robustness** — accuracy under noise, blur, low light, low contrast and
-  downsampling, the conditions a real camera actually produces.
-- **Selective prediction** — a confidence threshold fitted on validation data,
-  so the model can decline instead of guessing. One fixed threshold, no
-  re-tuning per condition.
-- **Calibration** — a temperature fitted on validation data, because "confident"
-  and "correct" are different claims.
-- **A transfer check** — the same model and training code on GTSRB, 43 classes of
-  real German road signs, to see whether any of this survives contact with
-  real-world images.
+## Baselines (single model vs. 5-seed ensemble)
 
-Planned next: an active-learning annotation helper, and a pre-check that rejects
-photographs too poor for any classifier to read.
+Training the same 0.55M-parameter CNN from scratch (20 epochs on CIFAR-10, ~4 min/seed on an NVIDIA RTX 4060 Laptop GPU; 15 epochs on GTSRB):
 
-## CIFAR-10 baseline
+| Dataset | Classes | Seed-42 checkpoint | 5 seeds (mean ± std) | 5-model ensemble | Trainable params |
+| --- | --- | --- | --- | --- | --- |
+| CIFAR-10 | 10 | 86.06% (val 86.22%) | **86.04% ± 0.42%** | **88.31%** | 551,466 |
+| GTSRB | 43 | 98.35% (val 98.33%) | **98.15% ± 0.27%** | **98.86%** | 555,723 |
 
-After 20 epochs (~5 minutes on an NVIDIA RTX 4060 Laptop GPU):
-
-| Metric | Value |
-| --- | --- |
-| Test accuracy | **86.1%** |
-| Best validation accuracy | 86.2% |
-| Trainable parameters | 551,466 |
-
-### Training curves
+### CIFAR-10 baseline
 
 ![Training curves](assets/training_curves.png)
-
-### Confusion matrix
-
 ![Confusion matrix](assets/confusion_matrix.png)
-
-### Sample predictions
-
 ![Sample predictions](assets/sample_predictions.png)
 
-The model struggles most with visually similar classes (cat vs. dog vs.
-bird), while well-separated classes such as ship, truck, and automobile reach
-90%+ accuracy. Validation and test accuracy land within 0.2 points of each
-other, which is what we expect once both splits are scored the same way.
+The model struggles most with visually similar classes (`cat` vs. `dog` vs. `bird`), while well-separated classes such as `ship`, `truck`, and `automobile` reach 90%+ accuracy.
 
-## Beyond accuracy
+## 1. Measuring failure boundaries
 
-One accuracy number says nothing about whether a model could run on a robot.
-`analyze.py` answers three questions against the held-out test set; every
-number below is reproducible with it.
+One clean accuracy number says nothing about whether a perception module is usable on a car or robot. `analyze.py` evaluates robustness, deployment efficiency, and top confusion pairs against the held-out test set.
 
-### Robustness
+### Robustness on CIFAR-10 and GTSRB
 
-Test accuracy when the input is degraded the way a real camera pipeline
-degrades it. Noise, brightness and contrast are applied in [0, 1] pixel space,
-then normalized again; blur and downsampling are linear and applied on the
-normalized tensor.
+Photometric degradations (noise, brightness, contrast) are applied in `[0, 1]` pixel space using each dataset's normalization constants, then re-normalized; blur and downsampling are linear and applied directly.
 
-| Condition | Test accuracy |
-| --- | --- |
-| clean | 86.1% |
-| gaussian noise, sd = 0.02 | 83.4% |
-| gaussian noise, sd = 0.05 | 64.6% |
-| gaussian noise, sd = 0.10 | 32.8% |
-| gaussian blur, kernel 3, sd = 1.0 | 50.5% |
-| brightness x0.6 | 83.4% |
-| contrast x0.5 | 75.7% |
-| downsample to 16x16 | 41.1% |
+| Condition | CIFAR-10 test acc | GTSRB test acc |
+| --- | --- | --- |
+| clean | 86.06% | 98.35% |
+| gaussian noise, sd = 0.02 | 83.42% | 97.32% |
+| gaussian noise, sd = 0.05 | 64.63% | 91.53% |
+| gaussian noise, sd = 0.10 | 32.81% | 76.00% |
+| gaussian blur, kernel 3, sd = 1.0 | 50.53% | 96.30% |
+| brightness x0.6 | 83.44% | 97.61% |
+| contrast x0.5 | 75.74% | 95.72% |
+| downsample to 16x16 | 41.15% | 93.33% |
 
-![Robustness](assets/robustness.png)
+![CIFAR-10 robustness](assets/robustness.png)
+![GTSRB robustness](assets/robustness_gtsrb.png)
 
-The model tolerates mild sensor noise and a darker exposure, but collapses once
-high-frequency detail is destroyed — blur, heavy downsampling, or strong noise.
-That is exactly the failure mode of a camera looking at something far away, in
-rain, or through a compressed video stream, and it is the reason augmentation
-is the first thing to fix in the next project.
+On CIFAR-10, the model tolerates mild sensor noise and darker exposure, but collapses once high-frequency detail is destroyed (`16x16` downsampling: 41.15%, strong noise: 32.81%). On GTSRB, bold color-coded traffic sign silhouettes preserve higher accuracy (76.00% under sd = 0.10 noise, 93.33% at 16x16), though fine pictograms inside triangular signs remain vulnerable.
 
 ### Efficiency
 
 | Metric | Value |
 | --- | --- |
-| Parameters | 551,466 |
+| Parameters (CIFAR-10 / GTSRB) | 551,466 / 555,723 |
 | FP32 weights | 2.1 MB |
 | Latency, batch 1 | 1.34 ms / image |
 | Throughput, batch 128 | 37,702 images / s |
 | Peak GPU memory, batch 128 | 44.7 MB |
 
-Measured on an NVIDIA RTX 4060 Laptop GPU with torch 2.11.0+cu128. The weights
-fit in a couple of megabytes, so deployment size is not the constraint —
-robustness is.
+Measured on an NVIDIA RTX 4060 Laptop GPU with PyTorch 2.11.0+cu128. Model size and latency are not the bottleneck at this scale — reliability under degraded inputs is.
 
-### Where the errors are
+### Where the errors are (CIFAR-10)
 
 | True | Predicted | Count | Share of that class |
 | --- | --- | --- | --- |
@@ -108,104 +73,52 @@ robustness is.
 
 ![Cats predicted as dogs](assets/errors_cat_dog.png)
 
-Most of these are genuinely hard 32x32 crops: a small animal, heavy motion
-blur, or a body shape that reads as the other species. The model never confuses
-an animal with a vehicle — its errors stay inside visually similar families,
-which is the expected failure mode at this model size.
+Errors stay within visually similar families (animals vs. animals, never animals vs. vehicles).
 
 ## Real-world check: German traffic signs (GTSRB)
 
-CIFAR-10 is a toy dataset. The same network, the same training code and the
-same hyperparameters were then pointed at GTSRB: 43 classes of real German road
-signs, 26,640 training and 12,630 test images, already cropped to the sign.
-Only the loader changed. Images are resized to 32x32, and augmentation switched
-to rotation, small translation and colour jitter -- flipping a sign can turn a
-legal meaning into a different one.
+GTSRB contains 43 classes of real German road signs (26,640 training and 12,630 test images, cropped to the sign and resized to 32x32). Augmentation uses rotation, small translation, and mild color jitter — horizontal flips are excluded because flipping a road sign changes its legal meaning.
 
-| | CIFAR-10 | GTSRB |
-| --- | --- | --- |
-| Classes | 10 | 43 |
-| Test accuracy | 86.1% | **98.4%** |
-| Trainable parameters | 551,466 | 555,723 |
-
-For context, the original 2011 benchmark put human performance at 98.84% and
-the best CNN at 99.46% on this test set
-([benchmark repository](https://github.com/houbensebastian/GermanTrafficSignBenchmarks)).
-So 98.4% is roughly human level for GTSRB. That means the task is easy, not
-that the model can drive: every image is already cropped to a single sign.
+At **98.15% ± 0.27%** across 5 seeds (**98.35%** on seed 42, **98.86%** with a 5-model ensemble), the classifier is close to the reported human baseline (98.84%) on this cropped test set ([benchmark repository](https://github.com/houbensebastian/GermanTrafficSignBenchmarks)), though still below SOTA (~99.7%) and far from end-to-end driving perception because every input is already cropped to a single sign.
 
 ### The split has to be by track, not by image
 
-GTSRB frames come from short video sequences of one physical sign — 888 tracks
-of 30 frames each. Splitting randomly over images puts near-identical frames on
-both sides of the split, and validation accuracy jumps to 100% with a loss of
-1e-4. That number measures memorisation of the recording, not recognition.
+GTSRB frames come from short video sequences of one physical sign (888 tracks of 30 frames each). Splitting randomly by image leaks near-identical frames across train and validation, inflating validation accuracy to 100% (loss `1e-4`). Splitting by recording track (800 train tracks, 88 validation tracks, zero overlap) keeps validation honest at **98.33%** (seed 42).
 
-The split here is therefore drawn over tracks: 800 tracks for training, 88 for
-validation, zero overlap. Validation now peaks at 98.33% instead of 100%, and
-the test number moved only slightly, from 98.26% to 98.35% — which is the
-useful part: the leak was inflating the validation score, not the test score.
+### Where GTSRB still fails
 
-### Where it still fails
-
-| Imbalance | |
+| Imbalance | Value |
 | --- | --- |
 | Per-class training images | 150 to 1,440 |
-| Correlation, class size vs per-class accuracy | 0.14 |
+| Correlation, class size vs. per-class accuracy | 0.14 |
 
-Class size explains only a little of the error. The weakest class is 21 at
-78.9% — 19 of its 90 test images are wrong — and those misses go almost
-entirely to class 11 (17) and class 31 (2). The examples below are
-underexposed, blurred, or only a few pixels wide: at 32x32 the pictogram inside
-a triangular sign is barely resolvable, which is the same high-frequency
-failure the robustness table shows above.
+The weakest class is class 21 at 78.9% (19 of 90 test images misclassified into class 11 and class 31): underexposed, blurred, or tiny crops where the inner triangular pictogram disappears at 32x32.
 
 ![GTSRB failures](assets/gtsrb_failures_class21.png)
 
-Reproduce:
+## 2. Calibrating confidence and abstaining
 
-```powershell
-python main.py --mode train --dataset gtsrb --data-dir D:/ai-data/gtsrb --epochs 15 --output-dir outputs-gtsrb
-python main.py --mode evaluate --dataset gtsrb --data-dir D:/ai-data/gtsrb --checkpoint outputs-gtsrb/best.pt --output-dir outputs-gtsrb
-```
+`selective.py` adds a second output: calibrated confidence. A single scalar temperature `T` is fitted on the clean validation split, and a confidence threshold targeting **90% validation coverage** is frozen before touching the test set.
 
-## Refusing to answer (selective prediction)
+### Clean validation calibration (seed 42)
 
-A classifier that is wrong 2% of the time is fine on a benchmark and useless in
-a car, because the 2% is never announced. `selective.py` adds a second output:
-confidence. Inputs below a threshold are rejected — "cannot tell, ask a human" —
-instead of being guessed.
-
-The threshold is chosen on the **validation split at 90% coverage** and then
-frozen. Nothing is re-tuned per input condition, which is the point: if the
-mechanism works, coverage should fall on its own when input quality drops.
-
-### Calibration comes first
-
-Raw softmax is overconfident, so a single temperature is fitted on the
-validation split before any threshold is chosen:
-
-| | CIFAR-10 | GTSRB |
+| Metric | CIFAR-10 | GTSRB |
 | --- | --- | --- |
-| Temperature | 1.15 | 2.20 |
+| Temperature | 1.1524 | 2.1958 |
 | Validation ECE, before → after | 0.0245 → **0.0094** | 0.0135 → **0.0090** |
 | Validation NLL, before → after | 0.4032 → 0.3983 | 0.1550 → 0.0955 |
+| Frozen threshold (90% val coverage) | 0.5331 | 0.9597 |
 
-Calibration halves the gap between "confidence 0.8" and "right 80% of the time".
-It does **not** make the model better at deciding what to reject: dividing
-logits by a constant is a monotone transform, so the ranking of inputs by
-confidence is unchanged and the risk-coverage curve is identical. Calibration
-changes what the number means, not which inputs get declined. Anyone claiming a
-calibrated softmax fixes selective prediction is measuring the wrong thing.
+Temperature scaling aligns predicted probabilities with empirical accuracy on clean data, while leaving the risk-coverage ranking unchanged (dividing logits by a constant is monotonic).
 
-### CIFAR-10 (threshold 0.5331)
+### Selective prediction on CIFAR-10 (threshold 0.5331)
 
 | Condition | Overall acc | Coverage | Accuracy on answered |
 | --- | --- | --- | --- |
 | clean | 86.06% | 89.9% | **90.75%** |
-| gaussian noise, sd = 0.02 | 83.43% | 87.8% | 89.08% |
-| gaussian noise, sd = 0.05 | 64.31% | 78.2% | 73.07% |
-| gaussian noise, sd = 0.10 | 32.62% | 70.8% | 36.07% |
+| gaussian noise, sd = 0.02 | 83.26% | 87.7% | 89.14% |
+| gaussian noise, sd = 0.05 | 64.65% | 78.2% | 73.67% |
+| gaussian noise, sd = 0.10 | 32.82% | 71.2% | **35.68%** |
 | gaussian blur | 50.53% | 69.8% | 60.75% |
 | brightness x0.6 | 83.44% | 86.5% | 89.60% |
 | contrast x0.5 | 75.74% | 81.8% | 83.86% |
@@ -213,41 +126,30 @@ calibrated softmax fixes selective prediction is measuring the wrong thing.
 
 ![Selective, CIFAR-10](assets/selective_cifar10.png)
 
-### GTSRB (threshold 0.9597)
+### Selective prediction on GTSRB (threshold 0.9597)
 
 | Condition | Overall acc | Coverage | Accuracy on answered |
 | --- | --- | --- | --- |
 | clean | 98.35% | 85.3% | 99.94% |
-| gaussian noise, sd = 0.02 | 91.58% | 64.9% | 99.94% |
-| gaussian noise, sd = 0.05 | 69.21% | 28.5% | 100.00% |
-| gaussian noise, sd = 0.10 | 41.37% | **3.7%** | 100.00% |
+| gaussian noise, sd = 0.02 | 97.46% | 80.3% | 99.95% |
+| gaussian noise, sd = 0.05 | 91.59% | 64.9% | 99.98% |
+| gaussian noise, sd = 0.10 | 76.10% | **40.1%** | **100.00%** |
 | gaussian blur | 96.30% | 77.2% | 99.96% |
-| brightness x0.6 | 87.91% | 55.7% | 99.76% |
+| brightness x0.6 | 97.61% | 81.0% | 99.93% |
 | contrast x0.5 | 95.72% | 73.5% | 99.97% |
 | downsample to 16x16 | 93.33% | 65.7% | 99.96% |
 
 ![Selective, GTSRB](assets/selective_gtsrb.png)
 
-On GTSRB the intended behaviour shows up clearly: as noise grows the model
-answers less and less — down to 5% coverage under strong noise — while accuracy
-on the few answers it does give stays above 99.7%. It stops talking instead of
-starting to guess.
+On GTSRB, as input quality drops, coverage falls cleanly on its own — down to **40.1% coverage** under `sd = 0.10` Gaussian noise — while accuracy on answered signs stays above **99.9%** across every condition.
 
-### What this does not fix
-
-On CIFAR-10 the reject option buys a real margin (+4.7 points at 90% coverage on
-clean data, +9.5 on 16x16 inputs), but under heavy corruption the model is still
-confidently wrong: at noise sd = 0.10 it answers 70.8% of the inputs and only
-36.1% of those are right. Calibrated confidence does not rescue this, for the
-reason above — the failures are not low-confidence, they are high-confidence and
-wrong. Fixing that needs a signal the model does not currently have: deep
-ensembles, an explicit out-of-distribution detector, or inputs the model was
-trained to be uncertain about. Not implemented here.
-
-A second honest detail: the GTSRB threshold was set for 90% coverage on the
-validation tracks, but achieves 85.3% on the test signs. Different signs, not
-just different frames, so a small coverage drop is expected; it is reported
-rather than tuned away.
+> **Correction:** Earlier versions of `analyze.py` and `selective.py` applied `CIFAR10_MEAN/STD` (`std ≈ 0.20`) when adding noise and scaling brightness on GTSRB (`mean = 0.5, std = 0.5`). That inflated effective Gaussian noise by ~2.5× and shifted brightness. After fixing `src/datasets.py` to normalize per dataset, the affected GTSRB rows changed as follows (overall acc / coverage / accepted acc):
+> - `noise_0.02`: `91.58% / 64.9% / 99.94%` → `97.46% / 80.3% / 99.95%`
+> - `noise_0.05`: `69.21% / 28.5% / 100.00%` → `91.59% / 64.9% / 99.98%`
+> - `noise_0.10`: `41.37% / 3.7% / 100.00%` → `76.10% / 40.1% / 100.00%`
+> - `dark`: `87.91% / 55.7% / 99.76%` → `97.61% / 81.0% / 99.93%`
+>
+> The qualitative behaviour (coverage drops with corruption while accepted accuracy stays ≥ 99.9%) remains intact.
 
 ### Try it on one image
 
@@ -256,36 +158,54 @@ python predict.py D:/ai-data/gtsrb/gtsrb/GTSRB/Final_Test/Images/00000.ppm --dat
 python predict.py my_photo.jpg --dataset cifar10
 ```
 
-`predict.py` reads the temperature and threshold that `selective.py` fitted, so
-the decision matches the tables above. Exit code 0 means accepted, 2 means
-declined. A degradation of the same CIFAR image flips the decision:
+`predict.py` reads the temperature and threshold fitted by `selective.py` and exits with code `0` for `ACCEPT` and `2` for `DECLINE`.
 
-```
-image      outputs/cifar_sample.png
-top predictions:
-  cat            0.9385
-  dog            0.0556
-decision   ACCEPT  cat (confidence 0.9385 >= 0.5331)
+## 3. Does calibration survive distribution shift?
 
-image      outputs/cifar_sample_degraded.png
-top predictions:
-  cat            0.3989
-  ship           0.2838
-decision   DECLINE (confidence 0.3989 < 0.5331) -- best guess was cat
-```
+Clean validation temperature scaling gives low in-distribution ECE, but real sensors experience domain shift. `reliability.py` evaluates **10 synthetic camera and driving corruptions × 5 severity levels** (`gaussian_noise`, `defocus_blur`, `motion_blur`, `low_light`, `contrast`, `fog`, `rain`, `glare`, `jpeg`, `low_res`), comparing 5 single calibrated/uncalibrated models (`seeds 1..5`) against their 5-member **Deep Ensemble**.
 
-## Does active learning actually save labels?
+*(Scope note: corruptions are synthetic and applied at the 32×32 model input resolution after GTSRB resizing, rather than on raw full-resolution camera frames.)*
 
-Labelling is the expensive part of a vision project, so the obvious idea is to
-let the model choose what to label next instead of picking at random.
-`active_learning.py` compares three strategies under identical budgets: random
-selection, predictive entropy (label the most uncertain), and core-set (k-means
-over the feature space, label one image per cluster so the batch cannot be ten
-copies of the same confusing picture).
+### CIFAR-10 across shift severities (mean over 10 corruptions)
 
-Protocol: start from 2,000 random labelled images, add 1,000 per round for five
-rounds, 8 epochs per round, retraining from the previous weights (warm start —
-cheaper than from-scratch, applied to all arms). Test accuracy after each round:
+| Severity | Acc (1x → Ens) | ECE (raw → TS → Ens) | AURC (1x → Ens) | Failure AUROC (1x → Ens) | Coverage (1x → Ens) | Acc on kept (1x → Ens) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 (clean) | 86.0% → **88.3%** | 0.0241 → **0.0094** → 0.0396 | 0.0283 → **0.0212** | 0.8859 → **0.8928** | 89.9% → 90.4% | 90.8% → **92.6%** |
+| 1 | 75.2% → **77.7%** | 0.0827 → 0.0595 → **0.0578** | 0.1026 → **0.0878** | 0.8412 → **0.8513** | 84.0% → 83.4% | 81.6% → **84.3%** |
+| 2 | 64.8% → **67.2%** | 0.1444 → 0.1134 → **0.0796** | 0.1844 → **0.1650** | 0.8031 → **0.8158** | 78.7% → 76.7% | 72.5% → **75.6%** |
+| 3 | 52.3% → **54.3%** | 0.2262 → 0.1887 → **0.1435** | 0.3180 → **0.2955** | 0.7554 → **0.7690** | 72.4% → 68.7% | 59.8% → **63.2%** |
+| 4 | 43.6% → **45.4%** | 0.2812 → 0.2389 → **0.1818** | 0.4223 → **0.3984** | 0.7192 → **0.7351** | 67.8% → 62.7% | 51.0% → **54.4%** |
+| 5 | 36.0% → **37.4%** | 0.3215 → 0.2758 → **0.2091** | 0.5175 → **0.4923** | 0.6858 → **0.7034** | 61.5% → 55.4% | 43.8% → **48.0%** |
+
+![Reliability CIFAR-10](assets/reliability_cifar10.png)
+![Corruption heatmap CIFAR-10](assets/corruption_heatmap_cifar10.png)
+
+### GTSRB across shift severities (mean over 10 corruptions)
+
+| Severity | Acc (1x → Ens) | ECE (raw → TS → Ens) | AURC (1x → Ens) | Failure AUROC (1x → Ens) | Coverage (1x → Ens) | Acc on kept (1x → Ens) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 (clean) | 98.1% → **98.9%** | **0.0083** → 0.0164 → 0.0271 | 0.0008 → **0.0004** | 0.9699 → **0.9748** | 84.5% → 84.7% | 99.9% → **100.0%** |
+| 1 | 95.5% → **97.0%** | **0.0194** → 0.0249 → 0.0455 | 0.0044 → **0.0022** | 0.9648 → **0.9715** | 75.5% → 75.2% | 99.9% → **100.0%** |
+| 2 | 91.6% → **93.9%** | 0.0368 → **0.0320** → 0.0622 | 0.0137 → **0.0080** | 0.9581 → **0.9652** | 65.7% → 65.0% | 99.9% → 99.9% |
+| 3 | 85.9% → **89.0%** | 0.0652 → **0.0398** → 0.0772 | 0.0313 → **0.0205** | 0.9433 → **0.9511** | 54.3% → 53.3% | 99.8% → **100.0%** |
+| 4 | 78.5% → **82.7%** | 0.1038 → **0.0529** → 0.0953 | 0.0607 → **0.0428** | 0.9251 → **0.9337** | 42.5% → 40.9% | 99.2% → **99.6%** |
+| 5 | 66.5% → **71.6%** | 0.1695 → **0.0713** → 0.0989 | 0.1281 → **0.0975** | 0.8986 → **0.9068** | 28.6% → 26.9% | 98.1% → **98.9%** |
+
+![Reliability GTSRB](assets/reliability_gtsrb.png)
+![Corruption heatmap GTSRB](assets/corruption_heatmap_gtsrb.png)
+
+**What the shift curves show:**
+
+1. **Clean calibration breaks under distribution shift.** On CIFAR-10, temperature scaling drops clean ECE from `0.0241` to `0.0094`, yet under severity 5 corruptions ECE climbs to `0.2758` (consistent with Ovadia et al., 2019). On GTSRB, raw ECE worsens from `0.0083` to `0.1695` at severity 5, while temperature scaling (`T ≈ 2.1`) keeps shifted ECE lower (`0.0713`).
+2. **Single model vs. deep ensemble — clear ranking gains, honest noise ceiling:**
+   - Across all severities `0..5` on both datasets, the 5-model ensemble consistently improves accuracy, AURC, failure-detection AUROC, and accuracy on accepted inputs.
+   - On CIFAR-10, ensembling reduces shifted ECE at every severity `1..5` (`0.2758 → 0.2091` at severity 5). On GTSRB, averaging pre-calibrated (`T ≈ 2.1`) probabilities yields slightly underconfident predictions (`0.0989` vs `0.0713` ECE at severity 5, though still well below uncalibrated `0.1695`), while substantially improving selective risk (`AURC 0.1281 → 0.0975`).
+   - **Does ensembling fix "confidently wrong" on CIFAR `gaussian_noise` severity 5?** Partially, not completely. A single calibrated model answers **71.7%** of noisy inputs at only **30.71%** accepted accuracy (ECE `0.4379`). The 5-model ensemble abstains slightly more (**65.4%** coverage) and lowers ECE (`0.3664`), but accepted accuracy remains **29.10%** (`AURC 0.5896`, `AUROC 0.6593`). Homogeneous CNN ensembles trained only on clean data still share high-frequency blind spots under strong additive noise; fixing that requires corruption-augmented training or an explicit OOD / input-quality detector.
+   - On GTSRB `gaussian_noise` severity 5, where sign structure remains visible, ensembling boosts overall accuracy (`76.64% → 81.87%`), cuts AURC (`0.0416 → 0.0256`), raises AUROC (`0.9501 → 0.9559`), and keeps accepted accuracy at **100.00%** (coverage `39.2%`).
+
+## Side experiment (negative result): Does active learning save labels?
+
+`active_learning.py` compares random selection, predictive entropy, and k-means core-set on penultimate features under identical labelling budgets (start at 2,000 labels, +1,000/round for 5 rounds, 8 epochs/round, warm start).
 
 | Labelled | random | entropy | core-set |
 | --- | --- | --- | --- |
@@ -298,197 +218,91 @@ cheaper than from-scratch, applied to all arms). Test accuracy after each round:
 
 ![Active learning](assets/active_learning_cifar10.png)
 
-Mean ± standard deviation over three seeds. As a control, the same run on GTSRB
-with one seed: entropy selection reached 50.3% at 2,000 labels where random
-reached 71.4%, a gap far larger than any of the CIFAR differences.
-
-**No strategy separates from random by more than about one standard
-deviation.** Entropy wins at two budgets and loses at two; core-set wins at
-7,000 and loses at 2,000. Tellingly, the *spread across seeds* (±1 to ±5 points)
-is larger than the gap between any two strategies — which is the honest answer:
-at this scale, who you label matters less than how many you label.
-
-That is a useful negative result rather than a failure. It means the practical
-advice for a project like this is to spend the labelling budget randomly and put
-the saved effort into evaluation, and it explains why published active-learning
-gains rarely reproduce on small CNNs: the effect is real but small, and it is
-easy to select a single seed that shows it.
-
-Why the differences are small:
-
-- Uncertainty sampling gravitates to outliers and mislabeled-looking images.
-  With a small model early on, "most uncertain" is closer to "weirdest" than to
-  "most informative", and a 1,000-image batch of weird images distorts the next
-  round. Core-set avoids that but spends budget on images the model already
-  handles, so it trades one waste for another.
-- GTSRB is heavily imbalanced (150 to 1,440 images per class); a control run with
-  one seed put entropy at 50.3% against 71.4% for random at 2,000 labels, which
-  is the outlier problem with the volume turned up.
-- Batches are large (1,000 at a time). Active learning is usually reported with
-  batches in the tens; at this batch size the selection signal is diluted before
-  it reaches training.
-
-The harness is the deliverable: swap in margin sampling, class-balanced selection
-or a different budget schedule and the comparison reruns unchanged. The relative
-finding stands for this setup — a small CNN, a 4% to 14% labelling budget, warm
-started rounds — which is exactly where someone deciding whether to build a
-labelling pipeline would start.
+Mean ± std over three seeds on CIFAR-10. **In this setup** (a 0.55M-parameter CNN, 4%–14% labelling budget, large 1,000-image acquisition batches, warm-started rounds), no acquisition strategy consistently outperforms random sampling beyond seed variance (`±1` to `±5` points). A single-seed control run on imbalanced GTSRB also favored random (`71.4%` vs `50.3%` for entropy at 2,000 labels). For this regime, random labelling is the simpler, safer baseline.
 
 ## Project structure
 
 ```
 cautious-vision/
-├── main.py            # CLI entry point (train / evaluate)
-├── analyze.py         # CLI entry point (robustness / efficiency / error analysis)
-├── selective.py       # CLI entry point (confidence threshold, coverage vs accuracy)
-├── predict.py         # classify one image, accept or decline it
-├── active_learning.py # does uncertainty-based label selection beat random?
+├── main.py               # CLI entry point (train / evaluate, multi-seed)
+├── analyze.py            # Robustness, efficiency, and error analysis (--dataset)
+├── selective.py          # Temperature scaling and selective prediction
+├── predict.py            # Single-image inference with ACCEPT/DECLINE exit code
+├── train_ensemble.py     # Train multi-seed ensemble members sequentially
+├── reliability.py        # Shift calibration & single-vs-ensemble benchmark
+├── active_learning.py    # Side experiment: random vs entropy vs core-set
 ├── src/
-│   ├── config.py      # hyperparameters, seed, device selection
-│   ├── data.py        # CIFAR-10 loading + augmentation
-│   ├── gtsrb.py       # GTSRB loading + augmentation (resized to 32x32)
-│   ├── model.py       # CNN architecture
-│   ├── engine.py      # train/validation loops, checkpointing
-│   └── visualize.py   # curves, confusion matrix, sample predictions
-├── assets/            # figures shown in this README (committed)
-├── outputs/           # checkpoints + generated figures (gitignored)
-├── run.cmd            # one-line entry points for Windows
-├── Makefile           # the same targets for anything with make
-├── requirements.txt   # pinned dependencies
+│   ├── config.py         # Hyperparameters, init seed, split_seed, device
+│   ├── data.py           # CIFAR-10 loaders + augmentation
+│   ├── gtsrb.py          # GTSRB track-split loaders + augmentation
+│   ├── datasets.py       # Dataset dispatch and pixel/normalized transforms
+│   ├── model.py          # 0.55M-parameter VGG-style CNN
+│   ├── engine.py         # Training/validation loops, checkpointing
+│   ├── metrics.py        # ECE, temperature scaling, AURC, failure AUROC
+│   ├── corruptions.py    # 10 synthetic corruptions x 5 severity levels
+│   └── visualize.py      # Curves, confusion matrix, prediction grids
+├── tests/                # Standard-library unittest suite (corruptions, metrics, datasets, model)
+├── .github/workflows/    # GitHub Actions CI (runs unittest suite on CPU)
+├── assets/               # Figures referenced in this README
+├── run.cmd               # One-line entry points for Windows
+├── requirements.txt      # Pinned dependencies
 ├── LICENSE
 └── .gitignore
 ```
 
-## Setup
+## Setup & Tests
 
-Requires Python 3.10 or newer.
-
-Create and activate a virtual environment:
+Requires Python 3.10+.
 
 ```powershell
 python -m venv .venv
 .venv\Scripts\Activate.ps1
-```
-
-Install PyTorch. For a GPU (CUDA) build:
-
-```powershell
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
-```
-
-For CPU only:
-
-```powershell
-pip install torch torchvision
-```
-
-Then install the remaining dependencies:
-
-```powershell
+pip install torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cu128
 pip install -r requirements.txt
 ```
 
-`requirements.txt` is pinned to the versions the reported results were produced
-with (torch 2.11.0, torchvision 0.26.0, and so on), so the numbers in this
-README stay reproducible. Installing from that file alone gives the CPU build;
-use the CUDA command above if you want the GPU.
-
-## Quick start
-
-Every step is also a one-line entry point:
+Run the unit test suite (requires no dataset download and runs on CPU):
 
 ```powershell
-run.cmd train D:/ai-data/cifar10 20   # Windows, nothing to install
-run.cmd evaluate D:/ai-data/cifar10
-run.cmd analyze D:/ai-data/cifar10
-run.cmd gtsrb D:/ai-data/gtsrb
-```
-
-The same targets exist in the `Makefile` if you have `make`:
-
-```powershell
-make train DATA_DIR=D:/ai-data/cifar10
-make analyze DATA_DIR=D:/ai-data/cifar10
+python -m unittest discover -s tests -v
 ```
 
 ## Usage
 
-Train (downloads CIFAR-10 on the first run):
+Train or evaluate a single model:
 
 ```powershell
-python main.py --mode train --data-dir data --epochs 20
+python main.py --mode train --dataset cifar10 --data-dir D:/ai-data/cifar10 --epochs 20 --seed 42
+python main.py --mode evaluate --dataset cifar10 --data-dir D:/ai-data/cifar10
+python main.py --mode train --dataset gtsrb --data-dir D:/ai-data/gtsrb --epochs 15 --output-dir outputs-gtsrb
 ```
 
-Evaluate the best checkpoint on the held-out test set:
+Robustness, efficiency, and error analysis:
 
 ```powershell
-python main.py --mode evaluate --data-dir data
+python analyze.py --mode all --dataset cifar10 --data-dir D:/ai-data/cifar10
+python analyze.py --mode robustness --dataset gtsrb --data-dir D:/ai-data/gtsrb --checkpoint outputs-gtsrb/best.pt --output-dir outputs-gtsrb
 ```
 
-Robustness, efficiency and error analysis (works on the trained checkpoint):
-
-```powershell
-python analyze.py --mode all --data-dir data
-python analyze.py --mode robustness --data-dir data
-python analyze.py --mode efficiency
-python analyze.py --mode errors --data-dir data
-```
-
-Selective prediction — how much accuracy the model can buy by refusing to answer
-the least confident inputs:
+Selective prediction:
 
 ```powershell
 python selective.py --dataset cifar10 --data-dir D:/ai-data/cifar10 --checkpoint outputs/best.pt
 python selective.py --dataset gtsrb --data-dir D:/ai-data/gtsrb --checkpoint outputs-gtsrb/best.pt --output-dir outputs-gtsrb
 ```
 
-Active learning — whether uncertainty-based label selection beats random
-labelling under an identical budget:
+Train 5-member ensembles and run the shift-reliability benchmark:
 
 ```powershell
-python active_learning.py --dataset cifar10 --data-dir D:/ai-data/cifar10
-python active_learning.py --dataset gtsrb --data-dir D:/ai-data/gtsrb --output-dir outputs-gtsrb
+python train_ensemble.py --dataset cifar10 --data-dir D:/ai-data/cifar10 --epochs 20 --out-root outputs-ens/cifar10
+python reliability.py --dataset cifar10 --data-dir D:/ai-data/cifar10 --ens-dir outputs-ens/cifar10 --output-dir outputs-ens/cifar10
+
+python train_ensemble.py --dataset gtsrb --data-dir D:/ai-data/gtsrb --epochs 15 --out-root outputs-ens/gtsrb
+python reliability.py --dataset gtsrb --data-dir D:/ai-data/gtsrb --ens-dir outputs-ens/gtsrb --output-dir outputs-ens/gtsrb
 ```
 
-Useful options: `--batch-size`, `--epochs`, `--lr`, `--weight-decay`,
-`--num-workers`, and `--device` (`auto`, `cuda`, or `cpu`).
-
-## How it works
-
-- **Data**: CIFAR-10 is normalized using the dataset mean and standard
-  deviation. Training images are randomly cropped and flipped for
-  augmentation, and 10% of the official training set is held out for
-  validation so hyperparameters are never tuned against the test set.
-  Validation uses a separate dataset instance over the same files and the same
-  index split, so validation images are only normalized — the random crop and
-  flip are never applied to them.
-- **Model**: a VGG-style CNN with three conv blocks
-  (Conv -> BatchNorm -> ReLU -> MaxPool) and a small classifier head, totaling
-  about 0.55M parameters.
-- **Training**: AdamW with weight decay and a cosine learning-rate schedule.
-  The checkpoint with the best validation accuracy is saved to
-  `outputs/best.pt`.
-- **Evaluation**: final numbers are reported on the untouched test set with
-  per-class accuracy and a confusion matrix.
-
-## Extending this template
-
-- Swap in a larger backbone (for example `torchvision.models.resnet18`) and
-  compare the results.
-- Add mixed-precision training with `torch.cuda.amp` for faster training.
-- Add TensorBoard logging for richer experiment tracking.
-- Reuse the same layout for another dataset by replacing `src/data.py` and
-  adjusting `num_classes`.
-
-## Notes
-
-CIFAR-10 is downloaded from the University of Toronto by default, which can be
-slow in some regions. If that happens, download `cifar-10-python.tar.gz` from a
-faster mirror and extract it under your `--data-dir` so that a
-`cifar-10-batches-py/` folder exists there; torchvision will then skip the
-download.
+Windows shortcuts are also available via `run.cmd` (`train`, `evaluate`, `analyze`, `selective`, `gtsrb`, `gtsrb-eval`, `gtsrb-robustness`, `ensemble`, `reliability`).
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Data sets keep their own terms: CIFAR-10 is
-distributed for research use, GTSRB under its own benchmark terms.
+MIT — see [LICENSE](LICENSE). Datasets keep their own terms.
