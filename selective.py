@@ -37,16 +37,13 @@ from torch.utils.data import DataLoader
 
 from analyze import DEGRADATIONS, Degraded
 from src.config import Config, get_device
+from src.datasets import get_dataloaders
 from src.engine import load_checkpoint
 from src.model import build_model
 
 
 def build_loaders(dataset: str, data_dir: str, batch_size: int):
     config = Config(dataset=dataset, data_dir=data_dir, batch_size=batch_size)
-    if dataset == "gtsrb":
-        from src.gtsrb import get_dataloaders
-    else:
-        from src.data import get_dataloaders
     return get_dataloaders(config)
 
 
@@ -137,6 +134,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    torch.manual_seed(0)
     device = get_device(args.device)
     print(f"device: {device}  dataset: {args.dataset}")
 
@@ -178,7 +176,7 @@ def main() -> None:
     test_set = test_loader.dataset
     rows = []
     for kind, description in DEGRADATIONS:
-        dataset = Degraded(test_set, kind)
+        dataset = Degraded(test_set, kind, dataset=args.dataset)
         loader = DataLoader(dataset, batch_size=args.batch_size, num_workers=0)
         logits, labels = collect_logits(model, loader, device)
         conf, prediction = confidence(logits, temperature)

@@ -7,7 +7,7 @@ from pathlib import Path
 import torch
 
 from src.config import Config, get_device, set_seed
-from src.data import get_dataloaders
+from src.datasets import get_dataloaders as dispatch_dataloaders
 from src.engine import (
     evaluate_loader,
     load_checkpoint,
@@ -35,6 +35,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--device", type=str, default="auto")
+    parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--checkpoint", type=str, default="outputs/best.pt")
     return parser.parse_args()
 
@@ -49,17 +50,14 @@ def build_config(args: argparse.Namespace) -> Config:
         lr=args.lr,
         weight_decay=args.weight_decay,
         device=args.device,
+        seed=args.seed,
         output_dir=args.output_dir,
     )
 
 
 def get_loaders(config: Config):
     """Pick the dataset loader. Both return (train, val, test, class names)."""
-    if config.dataset == "gtsrb":
-        from src.gtsrb import get_dataloaders as get_gtsrb_dataloaders
-
-        return get_gtsrb_dataloaders(config)
-    return get_dataloaders(config)
+    return dispatch_dataloaders(config)
 
 
 def run_train(args: argparse.Namespace, device: torch.device) -> None:
@@ -122,7 +120,7 @@ def run_evaluate(args: argparse.Namespace, device: torch.device) -> None:
 
 def main() -> None:
     args = parse_args()
-    set_seed(42)
+    set_seed(args.seed)
     device = get_device(args.device)
 
     if args.mode == "train":

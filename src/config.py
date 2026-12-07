@@ -28,6 +28,7 @@ class Config:
     # Hardware & reproducibility
     device: str = "auto"
     seed: int = 42
+    split_seed: int = 42
 
     # Outputs
     output_dir: str = "outputs"

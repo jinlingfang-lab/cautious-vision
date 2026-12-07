@@ -74,7 +74,7 @@ def get_dataloaders(config):
         root=config.data_dir, train=False, download=True, transform=eval_transform
     )
 
-    generator = torch.Generator().manual_seed(config.seed)
+    generator = torch.Generator().manual_seed(config.split_seed)
     train_size = int(0.9 * len(augment_set))
     permutation = torch.randperm(len(augment_set), generator=generator).tolist()
     train_set = Subset(augment_set, permutation[:train_size])

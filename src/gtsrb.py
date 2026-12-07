@@ -103,7 +103,7 @@ def get_dataloaders(config):
 
     keys = _track_keys(augment_set)
     tracks = sorted(set(keys))
-    generator = torch.Generator().manual_seed(config.seed)
+    generator = torch.Generator().manual_seed(config.split_seed)
     permutation = torch.randperm(len(tracks), generator=generator).tolist()
     val_count = max(1, int(0.1 * len(tracks)))
     val_tracks = {tracks[index] for index in permutation[:val_count]}

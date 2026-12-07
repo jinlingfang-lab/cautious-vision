@@ -30,10 +30,9 @@ import matplotlib.pyplot as plt
 import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
-from torchvision import datasets
 
-from src.config import get_device
-from src.data import CIFAR10_MEAN, CIFAR10_STD, get_transforms
+from src.config import Config, get_device
+from src.datasets import get_dataloaders, to_normalized, to_pixel
 from src.engine import load_checkpoint
 from src.model import build_model
 
@@ -59,20 +58,7 @@ def gaussian_blur(x: torch.Tensor, size: int = 3, sigma: float = 1.0) -> torch.T
     return out.squeeze(0)
 
 
-def to_pixel(x: torch.Tensor) -> torch.Tensor:
-    """Undo the training normalization so degradation acts on real pixel values."""
-    mean = torch.tensor(CIFAR10_MEAN).view(3, 1, 1)
-    std = torch.tensor(CIFAR10_STD).view(3, 1, 1)
-    return x * std + mean
-
-
-def to_normalized(x: torch.Tensor) -> torch.Tensor:
-    mean = torch.tensor(CIFAR10_MEAN).view(3, 1, 1)
-    std = torch.tensor(CIFAR10_STD).view(3, 1, 1)
-    return (x - mean) / std
-
-
-def degrade(x: torch.Tensor, kind: str) -> torch.Tensor:
+def degrade(x: torch.Tensor, kind: str, dataset: str = "cifar10") -> torch.Tensor:
     """Apply one degradation to a normalized CHW image tensor.
 
     Photometric degradations (noise, brightness, contrast) are applied in
@@ -84,16 +70,16 @@ def degrade(x: torch.Tensor, kind: str) -> torch.Tensor:
         return x
     if kind.startswith("noise_"):
         sd = float(kind.split("_")[1])
-        pixels = (to_pixel(x) + sd * torch.randn_like(x)).clamp(0, 1)
-        return to_normalized(pixels)
+        pixels = (to_pixel(x, dataset) + sd * torch.randn_like(x)).clamp(0, 1)
+        return to_normalized(pixels, dataset)
     if kind == "blur":
         return gaussian_blur(x)
     if kind == "dark":
-        return to_normalized(to_pixel(x) * 0.6)
+        return to_normalized((to_pixel(x, dataset) * 0.6).clamp(0, 1), dataset)
     if kind == "contrast":
-        pixels = to_pixel(x)
+        pixels = to_pixel(x, dataset)
         mean = pixels.mean(dim=(1, 2), keepdim=True)
-        return to_normalized((pixels - mean) * 0.5 + mean)
+        return to_normalized(((pixels - mean) * 0.5 + mean).clamp(0, 1), dataset)
     if kind == "down16":
         small = F.interpolate(
             x.unsqueeze(0), size=(16, 16), mode="bilinear", align_corners=False
@@ -107,22 +93,24 @@ def degrade(x: torch.Tensor, kind: str) -> torch.Tensor:
 class Degraded(Dataset):
     """Wrap the test set and degrade each image on the fly."""
 
-    def __init__(self, base: Dataset, kind: str):
+    def __init__(self, base: Dataset, kind: str, dataset: str = "cifar10"):
         self.base = base
         self.kind = kind
+        self.dataset = dataset
 
     def __len__(self) -> int:
         return len(self.base)
 
     def __getitem__(self, index: int):
         image, label = self.base[index]
-        return degrade(image, self.kind), label
+        return degrade(image, self.kind, self.dataset), label
 
 
-def build_test_set(data_dir: str) -> datasets.CIFAR10:
-    return datasets.CIFAR10(
-        root=data_dir, train=False, download=True, transform=get_transforms(train=False)
+def build_test_set(dataset: str, data_dir: str, batch_size: int = 256):
+    _, _, test_loader, classes = get_dataloaders(
+        Config(dataset=dataset, data_dir=data_dir, batch_size=batch_size)
     )
+    return test_loader.dataset, classes
 
 
 def accuracy(model, loader, device) -> float:
@@ -137,24 +125,26 @@ def accuracy(model, loader, device) -> float:
     return correct / total
 
 
-def load_model(checkpoint: str, device) -> torch.nn.Module:
+def load_model(checkpoint: str, device, dataset: str = None):
     state = load_checkpoint(checkpoint, device)
-    num_classes = state["config"].get("num_classes", 10)
+    cfg = state.get("config", {})
+    resolved_dataset = dataset or cfg.get("dataset", "cifar10")
+    num_classes = cfg.get("num_classes", 43 if resolved_dataset == "gtsrb" else 10)
     model = build_model(num_classes=num_classes)
     model.load_state_dict(state["model_state_dict"])
     model.to(device)
     model.eval()
-    return model
+    return model, resolved_dataset
 
 
 def run_robustness(args, device) -> None:
-    model = load_model(args.checkpoint, device)
-    test_set = build_test_set(args.data_dir)
+    model, dataset = load_model(args.checkpoint, device, args.dataset)
+    test_set, _ = build_test_set(dataset, args.data_dir, args.batch_size)
 
     results = []
     for kind, description in DEGRADATIONS:
-        dataset = Degraded(test_set, kind)
-        loader = DataLoader(dataset, batch_size=args.batch_size, num_workers=0)
+        dataset_view = Degraded(test_set, kind, dataset=dataset)
+        loader = DataLoader(dataset_view, batch_size=args.batch_size, num_workers=0)
         acc = accuracy(model, loader, device)
         results.append({"kind": kind, "description": description, "accuracy": acc})
         print(f"{kind:<12} {description:<24} acc={acc:.4f}")
@@ -192,7 +182,7 @@ def run_robustness(args, device) -> None:
 
 
 def run_efficiency(args, device) -> None:
-    model = load_model(args.checkpoint, device)
+    model, _ = load_model(args.checkpoint, device, args.dataset)
     n_params = sum(p.numel() for p in model.parameters())
     size_mb = n_params * 4 / (1024**2)
 
@@ -257,17 +247,16 @@ def collect_predictions(model, loader, device):
     return torch.cat(preds_all), torch.cat(labels_all)
 
 
-def denormalize(image: torch.Tensor) -> torch.Tensor:
-    return to_pixel(image).clamp(0, 1)
+def denormalize(image: torch.Tensor, dataset: str = "cifar10") -> torch.Tensor:
+    return to_pixel(image, dataset).clamp(0, 1)
 
 
 def run_errors(args, device) -> None:
-    model = load_model(args.checkpoint, device)
-    test_set = build_test_set(args.data_dir)
+    model, dataset = load_model(args.checkpoint, device, args.dataset)
+    test_set, classes = build_test_set(dataset, args.data_dir, args.batch_size)
     loader = DataLoader(test_set, batch_size=args.batch_size, num_workers=0)
 
     preds, labels = collect_predictions(model, loader, device)
-    classes = test_set.classes
     n = len(classes)
 
     counts = torch.zeros(n, n, dtype=torch.long)
@@ -318,7 +307,7 @@ def run_errors(args, device) -> None:
 
         fig, axes = plt.subplots(1, 8, figsize=(11, 1.8))
         for ax, image in zip(axes, shown):
-            ax.imshow(denormalize(image).permute(1, 2, 0).numpy())
+            ax.imshow(denormalize(image, dataset).permute(1, 2, 0).numpy())
             ax.axis("off")
         fig.suptitle(
             f"{rank}. true={item['true']}  predicted={item['predicted']}  "
@@ -338,6 +327,9 @@ def parse_args() -> argparse.Namespace:
         "--mode",
         choices=["robustness", "efficiency", "errors", "all"],
         default="all",
+    )
+    parser.add_argument(
+        "--dataset", choices=["cifar10", "gtsrb"], default=None
     )
     parser.add_argument("--data-dir", type=str, default="D:/ai-data/cifar10")
     parser.add_argument("--output-dir", type=str, default="outputs")
