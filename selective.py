@@ -39,6 +39,14 @@ from analyze import DEGRADATIONS, Degraded
 from src.config import Config, get_device
 from src.datasets import get_dataloaders
 from src.engine import load_checkpoint
+from src.metrics import (
+    apply_threshold,
+    confidence,
+    expected_calibration_error,
+    fit_temperature,
+    risk_coverage,
+    threshold_for_coverage,
+)
 from src.model import build_model
 
 
@@ -56,68 +64,6 @@ def collect_logits(model, loader, device):
             logits_all.append(model(images.to(device)).cpu())
             labels_all.append(labels)
     return torch.cat(logits_all), torch.cat(labels_all)
-
-
-def confidence(logits, temperature: float = 1.0):
-    probabilities = (logits / temperature).softmax(dim=1)
-    conf, prediction = probabilities.max(dim=1)
-    return conf, prediction
-
-
-def expected_calibration_error(conf, correct, bins: int = 15) -> float:
-    """Average gap between predicted confidence and observed accuracy."""
-    edges = torch.linspace(0.0, 1.0, bins + 1)
-    error = 0.0
-    for index in range(bins):
-        lower, upper = edges[index], edges[index + 1]
-        if index == 0:
-            mask = (conf >= lower) & (conf <= upper)
-        else:
-            mask = (conf > lower) & (conf <= upper)
-        if mask.sum() == 0:
-            continue
-        weight = mask.float().mean()
-        gap = (conf[mask].mean() - correct[mask].mean()).abs()
-        error += (weight * gap).item()
-    return error
-
-
-def fit_temperature(logits, labels) -> float:
-    """Single scalar T minimising validation NLL; the standard cheap calibration."""
-    log_temperature = torch.zeros(1, requires_grad=True)
-    optimizer = torch.optim.LBFGS([log_temperature], lr=0.1, max_iter=100)
-
-    def closure():
-        optimizer.zero_grad()
-        loss = F.cross_entropy(logits / log_temperature.exp(), labels)
-        loss.backward()
-        return loss
-
-    optimizer.step(closure)
-    return float(log_temperature.exp().item())
-
-
-def risk_coverage(conf, correct):
-    order = torch.argsort(conf, descending=True)
-    sorted_correct = correct[order]
-    running = torch.cumsum(sorted_correct, 0) / torch.arange(
-        1, len(sorted_correct) + 1
-    )
-    coverage = torch.arange(1, len(sorted_correct) + 1) / len(sorted_correct)
-    return coverage.numpy(), running.numpy()
-
-
-def threshold_for_coverage(conf, coverage: float) -> float:
-    count = max(1, int(coverage * len(conf)))
-    return torch.sort(conf, descending=True).values[count - 1].item()
-
-
-def apply_threshold(conf, correct, threshold: float):
-    kept = conf >= threshold
-    coverage = kept.float().mean().item()
-    if kept.sum() == 0:
-        return coverage, float("nan")
-    return coverage, correct[kept].mean().item()
 
 
 def parse_args() -> argparse.Namespace:
